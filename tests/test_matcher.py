@@ -21,12 +21,16 @@ def invoice(invoice_id: str, customer: str, amount: float = 5000.0) -> Invoice:
 
 
 class StubClient:
-    """Mimics sie_sdk.SIEClient: dense vectors chosen by a keyword in the text, rerank logits keyed by item id."""
+    """Mimics sie_sdk.SIEClient: dense vectors chosen by a keyword in the text, rerank probabilities keyed by item id.
 
-    def __init__(self, vectors: dict[str, list[float]], logits: dict[str, float]):
+    The SIE server already applies sigmoid for single-label cross-encoders, so `score` returns 0..1 values.
+    """
+
+    def __init__(self, vectors: dict[str, list[float]], scores: dict[str, float]):
         self.vectors = vectors
-        self.logits = logits
+        self.scores = scores
         self.scored_ids: list[str] = []
+        self.scored_texts: list[str] = []
 
     def _vector(self, text: str) -> np.ndarray:
         return np.array(next(v for k, v in self.vectors.items() if k in text), dtype=np.float32)
@@ -38,10 +42,11 @@ class StubClient:
 
     def score(self, model, query, items, **kwargs):
         self.scored_ids = [i["id"] for i in items]
-        ranked = sorted(self.scored_ids, key=lambda i: -self.logits[i])
+        self.scored_texts = [i["text"] for i in items]
+        ranked = sorted(self.scored_ids, key=lambda i: -self.scores[i])
         return {
             "model": model,
-            "scores": [{"item_id": i, "score": self.logits[i], "rank": r} for r, i in enumerate(ranked)],
+            "scores": [{"item_id": i, "score": self.scores[i], "rank": r} for r, i in enumerate(ranked)],
         }
 
 
@@ -72,7 +77,7 @@ def test_clear_winner_is_confident_with_scores_in_unit_range():
     invoices = [invoice("INV-1", "Sharma Traders"), invoice("INV-2", "Gupta Stores")]
     client = StubClient(
         vectors={"Sharma": [1.0, 0.0], "Gupta": [0.6, 0.8]},
-        logits={"INV-1": 4.0, "INV-2": -3.0},
+        scores={"INV-1": 0.91, "INV-2": 0.05},
     )
 
     result = matcher(client).match(ExtractedPayment(payer_name="Sharma", amount=5000.0), invoices, RULES)
@@ -80,13 +85,30 @@ def test_clear_winner_is_confident_with_scores_in_unit_range():
     assert result.best.invoice_id == "INV-1"
     assert [c.invoice_id for c in result.candidates] == ["INV-1", "INV-2"]
     assert all(0.0 <= c.score <= 1.0 for c in result.candidates)
-    assert result.best.score >= RULES.match_confidence_threshold
+    assert [c.score for c in result.candidates] == [0.91, 0.05]
     assert result.confident
+
+
+def test_rerank_scores_are_used_as_returned_and_clamped_to_unit_range():
+    invoices = [invoice("INV-1", "Sharma Traders"), invoice("INV-2", "Gupta Stores")]
+    client = StubClient(vectors={"Sharma": [1.0, 0.0], "Gupta": [0.6, 0.8]}, scores={"INV-1": 1.2, "INV-2": -0.1})
+
+    result = matcher(client).match(ExtractedPayment(payer_name="Sharma"), invoices, RULES)
+
+    assert [(c.invoice_id, c.score) for c in result.candidates] == [("INV-1", 1.0), ("INV-2", 0.0)]
+
+
+def test_reranked_doc_text_uses_invoice_id_as_is():
+    client = StubClient(vectors={"Sharma": [1.0, 0.0]}, scores={"INV-1042": 0.9})
+
+    matcher(client).match(ExtractedPayment(payer_name="Sharma"), [invoice("INV-1042", "Sharma Traders")], RULES)
+
+    assert client.scored_texts == ["INV-1042 | Sharma Traders | 5000.0 | 2025-01-31"]
 
 
 def test_two_near_equal_candidates_are_not_confident():
     invoices = [invoice("INV-1", "Sharma Traders"), invoice("INV-2", "Sharma Textiles")]
-    client = StubClient(vectors={"Sharma": [1.0, 0.0]}, logits={"INV-1": 3.0, "INV-2": 2.9})
+    client = StubClient(vectors={"Sharma": [1.0, 0.0]}, scores={"INV-1": 0.88, "INV-2": 0.85})
 
     result = matcher(client).match(ExtractedPayment(payer_name="Sharma", amount=5000.0), invoices, RULES)
 
@@ -96,7 +118,7 @@ def test_two_near_equal_candidates_are_not_confident():
 
 
 def test_single_weak_candidate_is_not_confident():
-    client = StubClient(vectors={"Sharma": [1.0, 0.0]}, logits={"INV-1": -2.0})
+    client = StubClient(vectors={"Sharma": [1.0, 0.0]}, scores={"INV-1": 0.3})
 
     result = matcher(client).match(ExtractedPayment(payer_name="Sharma"), [invoice("INV-1", "Sharma Traders")], RULES)
 
@@ -113,7 +135,7 @@ def test_only_top_k_by_embedding_similarity_are_reranked():
     ]
     client = StubClient(
         vectors={"Traders": [1.0, 0.0], "Textiles": [0.9, 0.1], "Gupta": [0.0, 1.0], "Sharma": [1.0, 0.0]},
-        logits={"INV-1": 3.0, "INV-2": 1.0, "INV-3": 5.0},
+        scores={"INV-1": 0.9, "INV-2": 0.4, "INV-3": 0.99},
     )
 
     result = SieMatcher(client, "embed", "rerank", top_k=2).match(
@@ -149,3 +171,4 @@ def test_live_matcher_picks_the_named_customer():
 
     assert result.best.invoice_id == "INV-2002"
     assert all(0.0 <= c.score <= 1.0 for c in result.candidates)
+    assert result.confident

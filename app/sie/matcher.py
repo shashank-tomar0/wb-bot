@@ -1,5 +1,3 @@
-import math
-
 import numpy as np
 from sie_sdk import SIEClient
 
@@ -12,11 +10,7 @@ def _query_text(payment: ExtractedPayment) -> str:
 
 
 def _doc_text(inv: Invoice) -> str:
-    return f"INV {inv.invoice_id} | {inv.customer_name} | {inv.balance} | {inv.due_date.isoformat()}"
-
-
-def _sigmoid(x: float) -> float:
-    return 1.0 / (1.0 + math.exp(-x))
+    return f"{inv.invoice_id} | {inv.customer_name} | {inv.balance} | {inv.due_date.isoformat()}"
 
 
 class SieMatcher:
@@ -50,8 +44,10 @@ class SieMatcher:
     def _rerank(self, query: str, invoices: list[Invoice]) -> list[MatchCandidate]:
         items = [{"id": i.invoice_id, "text": _doc_text(i)} for i in invoices]
         result = self.client.score(self.rerank_model, {"text": query}, items)
-        # Cross-encoder rerankers (bge-reranker) return raw logits; sigmoid maps them to 0..1 for the rule thresholds.
-        candidates = [MatchCandidate(invoice_id=s["item_id"], score=_sigmoid(s["score"])) for s in result["scores"]]
+        candidates = [
+            MatchCandidate(invoice_id=s["item_id"], score=min(1.0, max(0.0, float(s["score"]))))
+            for s in result["scores"]
+        ]
         return sorted(candidates, key=lambda c: -c.score)
 
     @staticmethod
