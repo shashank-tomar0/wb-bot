@@ -145,3 +145,22 @@ class LogRecord(BaseModel):
     approver: str | None
     final_message_sent: str | None
     step: str
+
+
+class PendingApproval(BaseModel):
+    """Everything needed to execute or explain an approval after a restart."""
+
+    decision: Decision
+    customer_phone: str | None  # None for statement rows: no customer reply
+    language: Language
+    input_type: InputType
+    extracted_fields: dict
+    match_confidence: float | None
+    requested_at: datetime
+
+
+class ApprovalRecord(PendingApproval):
+    approval_id: str
+    business_id: str
+    status: ApprovalStatus = ApprovalStatus.PENDING
+    approver: str | None = None

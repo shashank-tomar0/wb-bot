@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 
 from app.domain import (
+    ApprovalRecord,
     ApprovalStatus,
     BusinessRules,
     Decision,
@@ -15,6 +16,7 @@ from app.domain import (
     LogRecord,
     MatchCandidate,
     MatchResult,
+    PendingApproval,
 )
 
 
@@ -88,36 +90,30 @@ class FakeStore:
 
     def apply_payment(self, business_id, invoice_id, amount):
         inv = self.invoices[(business_id, invoice_id)]
-        paid = inv.amount_paid + amount
-        status = InvoiceStatus.PAID if paid >= inv.amount_due else InvoiceStatus.PARTIAL
+        paid = round(inv.amount_paid + amount, 2)
+        status = InvoiceStatus.PAID if paid >= round(inv.amount_due, 2) else InvoiceStatus.PARTIAL
         inv = inv.model_copy(update={"amount_paid": paid, "status": status})
         self.invoices[(business_id, invoice_id)] = inv
         return inv
 
-    def create_approval(self, business_id, decision: Decision, customer_phone, language):
+    def create_approval(self, business_id, approval: PendingApproval) -> str:
         aid = f"apr_{next(self._ids)}"
-        self.approvals[aid] = {
-            "approval_id": aid,
-            "business_id": business_id,
-            "decision": decision,
-            "customer_phone": customer_phone,
-            "language": language,
-            "status": ApprovalStatus.PENDING,
-            "approver": None,
-        }
+        self.approvals[aid] = ApprovalRecord(approval_id=aid, business_id=business_id, **approval.model_dump())
         return aid
 
     def get_approval(self, approval_id):
         return self.approvals.get(approval_id)
 
-    def set_approval_status(self, approval_id, status, approver):
-        self.approvals[approval_id].update(status=status, approver=approver)
+    def resolve_approval(self, approval_id, status, approver) -> bool:
+        rec = self.approvals.get(approval_id)
+        if rec is None or rec.status != ApprovalStatus.PENDING:
+            return False
+        self.approvals[approval_id] = rec.model_copy(update={"status": status, "approver": approver})
+        return True
 
     def pending_approvals(self, business_id):
         return [
-            a
-            for a in self.approvals.values()
-            if a["business_id"] == business_id and a["status"] == ApprovalStatus.PENDING
+            a for a in self.approvals.values() if a.business_id == business_id and a.status == ApprovalStatus.PENDING
         ]
 
     def append_log(self, record):
@@ -136,8 +132,12 @@ class FakeDecisionEngine:
 
 
 class FakeReplyWriter:
-    def customer_reply(self, decision: Decision, language: Language, invoice) -> str:
-        return f"[{language}] {decision.action}"
+    def customer_reply(self, decision: Decision, language: Language, invoice, candidates=None) -> str:
+        suffix = f" {','.join(candidates)}" if candidates else ""
+        return f"[{language}] {decision.action}{suffix}"
+
+    def pending_acknowledgement(self, language: Language, invoice=None) -> str:
+        return f"[{language}] checking"
 
     def owner_approval_prompt(self, decision: Decision, payment, invoice) -> str:
         return f"approve {decision.action} {decision.invoice_id} {decision.amount}?"
