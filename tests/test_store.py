@@ -1,9 +1,12 @@
+import sys
+import threading
 from datetime import UTC, date, datetime
 
 import pytest
 
 from app.domain import (
     Action,
+    ApprovalRecord,
     ApprovalStatus,
     BusinessRules,
     Decision,
@@ -12,6 +15,7 @@ from app.domain import (
     InvoiceStatus,
     Language,
     LogRecord,
+    PendingApproval,
 )
 from app.store import SqliteStore
 
@@ -147,22 +151,33 @@ def test_apply_payment_unknown_invoice_raises(db_path):
         SqliteStore(db_path).apply_payment("biz_1", "INV-404", 100.0)
 
 
+def pending(invoice_id: str = "INV-1", phone: str | None = "+919800000001") -> PendingApproval:
+    return PendingApproval(
+        decision=decision(invoice_id),
+        customer_phone=phone,
+        language=Language.HINDI,
+        input_type=InputType.UPI_REF,
+        extracted_fields={"amount": 1000.0, "upi_ref": "123456789012"},
+        match_confidence=0.81,
+        requested_at=datetime(2024, 5, 2, 10, 0, tzinfo=UTC),
+    )
+
+
 def test_approval_round_trip(db_path):
-    aid = SqliteStore(db_path).create_approval("biz_1", decision(), "+919800000001", "hi")
-    assert SqliteStore(db_path).get_approval(aid) == {
-        "approval_id": aid,
-        "business_id": "biz_1",
-        "decision": decision(),
-        "customer_phone": "+919800000001",
-        "language": "hi",
-        "status": ApprovalStatus.PENDING,
-        "approver": None,
-    }
+    aid = SqliteStore(db_path).create_approval("biz_1", pending())
+    assert SqliteStore(db_path).get_approval(aid) == ApprovalRecord(
+        approval_id=aid, business_id="biz_1", **pending().model_dump()
+    )
+
+
+def test_approval_without_customer_phone_round_trips(db_path):
+    aid = SqliteStore(db_path).create_approval("biz_1", pending(phone=None))
+    assert SqliteStore(db_path).get_approval(aid).customer_phone is None
 
 
 def test_approval_ids_are_unique_across_connections(db_path):
-    a = SqliteStore(db_path).create_approval("biz_1", decision(), "+91", "en")
-    b = SqliteStore(db_path).create_approval("biz_1", decision(), "+91", "en")
+    a = SqliteStore(db_path).create_approval("biz_1", pending())
+    b = SqliteStore(db_path).create_approval("biz_1", pending())
     assert a != b
 
 
@@ -170,20 +185,83 @@ def test_unknown_approval_is_none(db_path):
     assert SqliteStore(db_path).get_approval("apr_missing") is None
 
 
-def test_set_approval_status_round_trips(db_path):
-    aid = SqliteStore(db_path).create_approval("biz_1", decision(), "+91", "en")
-    SqliteStore(db_path).set_approval_status(aid, ApprovalStatus.APPROVED, "+919811111111")
+def test_resolve_approval_round_trips(db_path):
+    aid = SqliteStore(db_path).create_approval("biz_1", pending())
+    assert SqliteStore(db_path).resolve_approval(aid, ApprovalStatus.APPROVED, "+919811111111") is True
     got = SqliteStore(db_path).get_approval(aid)
-    assert (got["status"], got["approver"]) == (ApprovalStatus.APPROVED, "+919811111111")
+    assert (got.status, got.approver) == (ApprovalStatus.APPROVED, "+919811111111")
+    assert got.decision == decision()
+
+
+def test_resolve_approval_only_once(db_path):
+    aid = SqliteStore(db_path).create_approval("biz_1", pending())
+    assert SqliteStore(db_path).resolve_approval(aid, ApprovalStatus.APPROVED, "+911") is True
+    assert SqliteStore(db_path).resolve_approval(aid, ApprovalStatus.REJECTED, "+912") is False
+    got = SqliteStore(db_path).get_approval(aid)
+    assert (got.status, got.approver) == (ApprovalStatus.APPROVED, "+911")
+
+
+def test_resolve_unknown_approval_is_false(db_path):
+    assert SqliteStore(db_path).resolve_approval("apr_missing", ApprovalStatus.APPROVED, "+911") is False
 
 
 def test_pending_approvals_filters_status_and_business(db_path):
     store = SqliteStore(db_path)
-    pending = store.create_approval("biz_1", decision("INV-1"), "+91", "en")
-    done = store.create_approval("biz_1", decision("INV-2"), "+91", "en")
-    store.create_approval("biz_2", decision("INV-3"), "+91", "en")
-    store.set_approval_status(done, ApprovalStatus.REJECTED, "+919811111111")
-    assert [a["approval_id"] for a in SqliteStore(db_path).pending_approvals("biz_1")] == [pending]
+    open_id = store.create_approval("biz_1", pending("INV-1"))
+    done = store.create_approval("biz_1", pending("INV-2"))
+    store.create_approval("biz_2", pending("INV-3"))
+    store.resolve_approval(done, ApprovalStatus.REJECTED, "+919811111111")
+    got = SqliteStore(db_path).pending_approvals("biz_1")
+    assert [a.approval_id for a in got] == [open_id]
+    assert isinstance(got[0], ApprovalRecord)
+    assert got[0].decision.invoice_id == "INV-1"
+
+
+def test_two_decimal_rounding_reaches_paid(db_path):
+    SqliteStore(db_path).upsert_invoices("biz_1", [invoice("INV-1", 100.0)])
+    store = SqliteStore(db_path)
+    for _ in range(9):
+        store.apply_payment("biz_1", "INV-1", 10.10)
+    last = store.apply_payment("biz_1", "INV-1", 9.10)
+    assert (last.amount_paid, last.status) == (100.0, InvoiceStatus.PAID)
+    assert SqliteStore(db_path).get_invoice("biz_1", "INV-1") == last
+
+
+@pytest.mark.parametrize("shared", [True, False], ids=["shared_connection", "separate_connections"])
+def test_concurrent_payments_do_not_lose_updates(db_path, shared):
+    SqliteStore(db_path).upsert_invoices("biz_1", [invoice("INV-1", 1000.0)])
+    stores = [SqliteStore(db_path)] * 2 if shared else [SqliteStore(db_path), SqliteStore(db_path)]
+    barrier = threading.Barrier(2)
+    errors: list[BaseException] = []
+
+    def pay(store: SqliteStore) -> None:
+        try:
+            barrier.wait()
+            store.apply_payment("biz_1", "INV-1", 400.0)
+        except BaseException as e:  # surfaced below
+            errors.append(e)
+
+    # A tiny switch interval makes a read-compute-write race show up reliably.
+    old_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=pay, args=(s,)) for s in stores]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(old_interval)
+    assert errors == []
+    got = SqliteStore(db_path).get_invoice("biz_1", "INV-1")
+    assert (got.amount_paid, got.status) == (800.0, InvoiceStatus.PARTIAL)
+
+
+def test_file_db_parent_directory_is_created(tmp_path):
+    path = tmp_path / "nested" / "dir" / "wb.sqlite3"
+    SqliteStore(str(path)).save_rules(BusinessRules(business_id="biz_1", owner_phone="+911"))
+    assert path.exists()
+    assert SqliteStore(str(path)).get_rules("biz_1").owner_phone == "+911"
 
 
 def test_logs_round_trip_in_order_per_business(db_path):

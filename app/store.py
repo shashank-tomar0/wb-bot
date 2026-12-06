@@ -3,9 +3,21 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 
-from app.domain import ApprovalStatus, BusinessRules, Decision, Invoice, InvoiceStatus, LogRecord
+from app.domain import (
+    ApprovalRecord,
+    ApprovalStatus,
+    BusinessRules,
+    Invoice,
+    InvoiceStatus,
+    LogRecord,
+    PendingApproval,
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rules (
@@ -22,12 +34,11 @@ CREATE TABLE IF NOT EXISTS invoices (
 CREATE TABLE IF NOT EXISTS approvals (
     approval_id TEXT PRIMARY KEY,
     business_id TEXT NOT NULL,
-    decision TEXT NOT NULL,
-    customer_phone TEXT NOT NULL,
-    language TEXT NOT NULL,
     status TEXT NOT NULL,
-    approver TEXT
+    approver TEXT,
+    data TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS approvals_business_status ON approvals (business_id, status);
 CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     business_id TEXT NOT NULL,
@@ -37,112 +48,129 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 
 class SqliteStore:
+    """One connection shared across threads. Every statement runs under a lock; writes run in BEGIN IMMEDIATE
+    so other connections to the same file are serialised too."""
+
     def __init__(self, path: str):
-        self._conn = sqlite3.connect(path, check_same_thread=False)
+        if path != ":memory:" and not path.startswith("file:"):
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
-        self._conn.executescript(SCHEMA)
+        with self._lock:
+            self._conn.executescript(SCHEMA)
+
+    @contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
+
+    def _read(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._conn.execute(sql, params).fetchall()
 
     def get_rules(self, business_id: str) -> BusinessRules | None:
-        row = self._conn.execute("SELECT data FROM rules WHERE business_id = ?", (business_id,)).fetchone()
-        return BusinessRules.model_validate_json(row["data"]) if row else None
+        rows = self._read("SELECT data FROM rules WHERE business_id = ?", (business_id,))
+        return BusinessRules.model_validate_json(rows[0]["data"]) if rows else None
 
     def save_rules(self, rules: BusinessRules) -> None:
-        with self._conn:
-            self._conn.execute(
+        with self._write() as conn:
+            conn.execute(
                 "INSERT OR REPLACE INTO rules (business_id, data) VALUES (?, ?)",
                 (rules.business_id, rules.model_dump_json()),
             )
 
     def upsert_invoices(self, business_id: str, invoices: list[Invoice]) -> None:
-        with self._conn:
-            self._conn.executemany(
+        with self._write() as conn:
+            conn.executemany(
                 "INSERT OR REPLACE INTO invoices (business_id, invoice_id, status, data) VALUES (?, ?, ?, ?)",
                 [(business_id, inv.invoice_id, inv.status.value, inv.model_dump_json()) for inv in invoices],
             )
 
     def open_invoices(self, business_id: str) -> list[Invoice]:
-        rows = self._conn.execute(
+        rows = self._read(
             "SELECT data FROM invoices WHERE business_id = ? AND status != ? ORDER BY rowid",
             (business_id, InvoiceStatus.PAID.value),
-        ).fetchall()
+        )
         return [Invoice.model_validate_json(r["data"]) for r in rows]
 
     def get_invoice(self, business_id: str, invoice_id: str) -> Invoice | None:
-        row = self._conn.execute(
+        rows = self._read(
             "SELECT data FROM invoices WHERE business_id = ? AND invoice_id = ?", (business_id, invoice_id)
-        ).fetchone()
-        return Invoice.model_validate_json(row["data"]) if row else None
+        )
+        return Invoice.model_validate_json(rows[0]["data"]) if rows else None
 
     def apply_payment(self, business_id: str, invoice_id: str, amount: float) -> Invoice:
-        with self._conn:
-            inv = self.get_invoice(business_id, invoice_id)
-            if inv is None:
+        # Read-compute-write inside one BEGIN IMMEDIATE transaction under the connection lock: no lost updates
+        # between threads on this connection or between connections to the same file.
+        with self._write() as conn:
+            row = conn.execute(
+                "SELECT data FROM invoices WHERE business_id = ? AND invoice_id = ?", (business_id, invoice_id)
+            ).fetchone()
+            if row is None:
                 raise KeyError((business_id, invoice_id))
+            inv = Invoice.model_validate_json(row["data"])
             paid = round(inv.amount_paid + amount, 2)
-            status = InvoiceStatus.PAID if paid >= inv.amount_due else InvoiceStatus.PARTIAL
+            status = InvoiceStatus.PAID if paid >= round(inv.amount_due, 2) else InvoiceStatus.PARTIAL
             inv = inv.model_copy(update={"amount_paid": paid, "status": status})
-            self._conn.execute(
+            conn.execute(
                 "UPDATE invoices SET status = ?, data = ? WHERE business_id = ? AND invoice_id = ?",
                 (status.value, inv.model_dump_json(), business_id, invoice_id),
             )
         return inv
 
-    def create_approval(self, business_id: str, decision: Decision, customer_phone: str, language: str) -> str:
+    def create_approval(self, business_id: str, approval: PendingApproval) -> str:
         approval_id = f"apr_{uuid.uuid4().hex[:12]}"
-        with self._conn:
-            self._conn.execute(
-                "INSERT INTO approvals (approval_id, business_id, decision, customer_phone, language, status)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    approval_id,
-                    business_id,
-                    decision.model_dump_json(),
-                    customer_phone,
-                    language,
-                    ApprovalStatus.PENDING.value,
-                ),
+        with self._write() as conn:
+            conn.execute(
+                "INSERT INTO approvals (approval_id, business_id, status, data) VALUES (?, ?, ?, ?)",
+                (approval_id, business_id, ApprovalStatus.PENDING.value, approval.model_dump_json()),
             )
         return approval_id
 
-    def get_approval(self, approval_id: str) -> dict | None:
-        row = self._conn.execute("SELECT * FROM approvals WHERE approval_id = ?", (approval_id,)).fetchone()
-        return _approval(row) if row else None
+    def get_approval(self, approval_id: str) -> ApprovalRecord | None:
+        rows = self._read("SELECT * FROM approvals WHERE approval_id = ?", (approval_id,))
+        return _approval(rows[0]) if rows else None
 
-    def set_approval_status(self, approval_id: str, status: ApprovalStatus, approver: str) -> None:
-        with self._conn:
-            self._conn.execute(
-                "UPDATE approvals SET status = ?, approver = ? WHERE approval_id = ?",
-                (status.value, approver, approval_id),
+    def resolve_approval(self, approval_id: str, status: ApprovalStatus, approver: str) -> bool:
+        with self._write() as conn:
+            cur = conn.execute(
+                "UPDATE approvals SET status = ?, approver = ? WHERE approval_id = ? AND status = ?",
+                (status.value, approver, approval_id, ApprovalStatus.PENDING.value),
             )
+            return cur.rowcount == 1
 
-    def pending_approvals(self, business_id: str) -> list[dict]:
-        rows = self._conn.execute(
+    def pending_approvals(self, business_id: str) -> list[ApprovalRecord]:
+        rows = self._read(
             "SELECT * FROM approvals WHERE business_id = ? AND status = ? ORDER BY rowid",
             (business_id, ApprovalStatus.PENDING.value),
-        ).fetchall()
+        )
         return [_approval(r) for r in rows]
 
     def append_log(self, record: LogRecord) -> None:
-        with self._conn:
-            self._conn.execute(
+        with self._write() as conn:
+            conn.execute(
                 "INSERT INTO audit_log (business_id, data) VALUES (?, ?)",
                 (record.business_id, record.model_dump_json()),
             )
 
     def logs(self, business_id: str) -> list[LogRecord]:
-        rows = self._conn.execute(
-            "SELECT data FROM audit_log WHERE business_id = ? ORDER BY id", (business_id,)
-        ).fetchall()
+        rows = self._read("SELECT data FROM audit_log WHERE business_id = ? ORDER BY id", (business_id,))
         return [LogRecord.model_validate_json(r["data"]) for r in rows]
 
 
-def _approval(row: sqlite3.Row) -> dict:
-    return {
-        "approval_id": row["approval_id"],
-        "business_id": row["business_id"],
-        "decision": Decision.model_validate_json(row["decision"]),
-        "customer_phone": row["customer_phone"],
-        "language": row["language"],
-        "status": ApprovalStatus(row["status"]),
-        "approver": row["approver"],
-    }
+def _approval(row: sqlite3.Row) -> ApprovalRecord:
+    pending = PendingApproval.model_validate_json(row["data"])
+    return ApprovalRecord(
+        approval_id=row["approval_id"],
+        business_id=row["business_id"],
+        status=ApprovalStatus(row["status"]),
+        approver=row["approver"],
+        **pending.model_dump(),
+    )
