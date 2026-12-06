@@ -108,7 +108,8 @@ Twilio sandbox and tunnel steps are in `demo/README.md`. Tests: `uv run pytest -
   pending approval with the same UPI ref (`_pending_for_ref`). If the new input adds nothing, it logs
   `duplicate_payment_ref` and leaves the existing approval alone. If it brings a different amount or the bank amount,
   `Pipeline._supersede` rejects the old approval as `system`, opens one with the merged evidence and tells the owner
-  which approval replaced which.
+  which approval replaced which. If it only identifies the customer behind a statement-row approval, the supersede
+  happens without that notice (reason `customer_identified`), so the customer gets the paid confirmation on Approve.
 - When the customer's amount and the bank row differ, `RuleEngine.decide` returns `statement_amount_conflict` (flag
   mismatch, for the bank amount) and the owner prompt shows both amounts.
 - On Approve, `Pipeline._within_bank_credit` refuses to apply more than the bank credit for that UPI ref, and
@@ -134,7 +135,7 @@ Offline run (SIE responses scripted in `demo/scripted_sie.json`, no model ran):
 |------|---------|----------|----------|------|---------------------------|---------|----------|------------------------------|----------|----------------------------------------------|--------|
 | 1    | text    | hi       | INV-2234 | 1.00 | exact_match_close         | approve | approved | INV-2234 paid                | hi       | extract(text)                                | OK     |
 | 2    | voice   | hinglish | INV-2241 | 0.91 | exact_match_close         | approve | approved | INV-2241 paid                | hinglish | extract(audio) extract(text) encode x2 score | OK     |
-| 3    | upi_ref | en       | INV-2250 | 0.88 | exact_match_close         | approve | approved | INV-2250 paid                | en       | extract(text) encode x2 score                | OK     |
+| 3    | upi_ref | en       | INV-2250 | 0.88 | exact_match_close         | approve | approved | INV-2250 paid                | en       | extract(text) encode x4 score x2             | OK     |
 | 4    | text    | hinglish | (asks)   | 0.71 | low_confidence_ask        |         | none     | INV-2255 open, INV-2256 open | hinglish | extract(text) encode x2 score                | OK     |
 | 4b   | text    | hinglish | (asks)   | 0.71 | low_confidence_ask        |         | none     | INV-2255 open, INV-2256 open | hinglish | extract(text) encode x2 score                | OK     |
 | 5    | text    | en       | INV-2262 | 1.00 | partial_payment_hold      | reject  | rejected | INV-2262 open                | en       | extract(text)                                | OK     |
@@ -142,9 +143,11 @@ Offline run (SIE responses scripted in `demo/scripted_sie.json`, no model ran):
 
 Case 3 is the messy reference: the customer sends only `UPI ref 412345678901`, the amount and payer `MEERA GEN STR`
 come from the bank statement row, and the match is to "Meera General Stores". The statement upload already opened an
-approval for that credit, so the customer's message logs `duplicate_payment_ref` instead of opening a second one. The
-owner approves the statement-row approval, and the run counts one approval and one payment for the ref (printed per
-case and in `demo/out/log.json`). Case 4 asks: "Sharma ji" fits Sharma Traders and Sharma Trading Co, both for
+approval for that credit, with no customer phone. The customer's message supersedes it: the statement-row approval
+is rejected by `system` (reason `customer_identified`) and one approval for the same amount opens with the customer
+attached. The owner approves once, the invoice is paid and the customer gets the paid confirmation. The run checks
+that the ref ends with one live approval, one payment applied and the one superseded approval (printed per case and
+in `demo/out/log.json`). Case 4 asks: "Sharma ji" fits Sharma Traders and Sharma Trading Co, both for
 ₹20,000, and one owner runs both shops from the same phone, so the reply lists both invoice ids. Case 4b sends the
 same message from a phone that is on file for no invoice: the reply asks for the invoice number and names no invoice.
 Case 5 holds back: a ₹5,000 part payment on an ₹18,000 invoice goes to the owner, who rejects it, and the invoice
@@ -186,9 +189,9 @@ owner approves on WhatsApp. Each step is in a JSON audit log.
 - Fixed by WB-24: the "which invoice?" reply used to list every shortlisted invoice id, including other customers'.
   `Pipeline._senders_candidates` now names only shortlisted invoices whose customer phone is the sender's, and asks
   for the invoice number when there are none (demo cases 4 and 4b).
-- When a customer's message joins a pending statement-row approval (`duplicate_payment_ref`, demo case 3), the
-  approval has no customer phone, so after Approve the customer gets only the earlier "we are checking" reply and no
-  paid confirmation.
+- Fixed by WB-26: a customer's message for a credit with a pending statement-row approval used to join it as
+  `duplicate_payment_ref`, so after Approve the customer got no paid confirmation. It now supersedes that approval
+  with one that carries the customer's phone (demo case 3).
 - Matching narrows to the sender's open invoices only when their phone is on file for exactly one customer name
   (`_senders_invoices`). A phone on file for several names, or for none, is matched against all open invoices.
 - Approval timeouts are checked when the owner replies and when `/logs` or `/approvals` is loaded, not on a timer.
