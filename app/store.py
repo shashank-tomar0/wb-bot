@@ -13,6 +13,7 @@ from app.domain import (
     ApprovalRecord,
     ApprovalStatus,
     BusinessRules,
+    ExtractedPayment,
     Invoice,
     InvoiceStatus,
     LogRecord,
@@ -43,6 +44,15 @@ CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     business_id TEXT NOT NULL,
     data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS inbound_seen (
+    message_sid TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS statement_credits (
+    business_id TEXT NOT NULL,
+    upi_ref TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (business_id, upi_ref)
 );
 """
 
@@ -152,6 +162,24 @@ class SqliteStore:
             (business_id, ApprovalStatus.PENDING.value),
         )
         return [_approval(r) for r in rows]
+
+    def mark_inbound_seen(self, message_sid: str) -> bool:
+        with self._write() as conn:
+            cur = conn.execute("INSERT OR IGNORE INTO inbound_seen (message_sid) VALUES (?)", (message_sid,))
+            return cur.rowcount == 1
+
+    def save_statement_credits(self, business_id: str, credits: list[ExtractedPayment]) -> None:
+        with self._write() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO statement_credits (business_id, upi_ref, data) VALUES (?, ?, ?)",
+                [(business_id, c.upi_ref, c.model_dump_json()) for c in credits if c.upi_ref],
+            )
+
+    def find_statement_credit(self, business_id: str, upi_ref: str) -> ExtractedPayment | None:
+        rows = self._read(
+            "SELECT data FROM statement_credits WHERE business_id = ? AND upi_ref = ?", (business_id, upi_ref)
+        )
+        return ExtractedPayment.model_validate_json(rows[0]["data"]) if rows else None
 
     def append_log(self, record: LogRecord) -> None:
         with self._write() as conn:
