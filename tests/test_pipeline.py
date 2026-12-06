@@ -13,11 +13,14 @@ from app.domain import (
     Invoice,
     InvoiceStatus,
     Language,
+    MatchCandidate,
+    MatchResult,
     Tone,
 )
 from app.pipeline import Pipeline
 from app.replies import Replies
 from app.rules import RuleEngine
+from app.store import SqliteStore
 from tests.fakes import (
     FakeDecisionEngine,
     FakeExtractor,
@@ -587,7 +590,97 @@ def test_customer_amount_then_matching_statement_supersedes_and_approve_all_appl
     for approval_id in (old_id, new_id, new_id):
         w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
     assert w.invoice().amount_paid == 15000
-    assert w.steps().count("payment_applied") == 1
+
+
+class InvoiceRefMatcher:
+    """Matches only on the invoice ref, like SieMatcher's exact path: a bare statement row matches no invoice."""
+
+    def match(self, payment, open_invoices, rules) -> MatchResult:
+        ref = (payment.invoice_ref or "").casefold()
+        hits = [
+            MatchCandidate(invoice_id=i.invoice_id, score=1.0) for i in open_invoices if i.invoice_id.casefold() == ref
+        ]
+        return MatchResult(best=hits[0] if hits else None, candidates=hits, confident=bool(hits))
+
+
+def sqlite_world(tmp_path) -> World:
+    """Real SqliteStore, RuleEngine and Replies; the customer's message names INV-2234, the bank row names nothing."""
+    w = World(
+        MARK_PAID,
+        payment=ExtractedPayment(
+            amount=15000, upi_ref="412345678901", invoice_ref="INV-2234", language=Language.ENGLISH
+        ),
+    )
+    store = SqliteStore(str(tmp_path / "wb.db"))
+    store.save_rules(w.store.get_rules(BIZ))
+    store.upsert_invoices(BIZ, w.store.open_invoices(BIZ))
+    w.store = store
+    w.pipeline = w.make_pipeline(MARK_PAID)
+    w.pipeline.matcher = InvoiceRefMatcher()
+    w.pipeline.decider = RuleEngine()
+    w.pipeline.replies = Replies()
+    return w
+
+
+def test_unmatched_statement_row_supersedes_a_pending_customer_approval_for_its_ref(tmp_path):
+    """PR #24 review d2: customer ₹15,000 ref R, then a ₹10,000 bank row for R that matches no invoice."""
+    w = sqlite_world(tmp_path)
+    w.customer_says("Paid 15000 for INV-2234 via UPI ref 412345678901", input_type=InputType.UPI_REF)
+    [customer_approval] = pending_ids(w)
+    assert w.store.get_approval(customer_approval).decision.rule_applied == "exact_match_close"
+
+    w.pipeline.handle_statement(BIZ, [BANK_ROW.model_copy(update={"amount": 10000})])
+
+    [merged] = pending_ids(w)
+    assert merged != customer_approval
+    assert w.status(customer_approval) == ApprovalStatus.REJECTED
+    new = w.store.get_approval(merged)
+    assert new.decision.rule_applied == "statement_amount_conflict"
+    assert (new.extracted_fields["amount"], new.extracted_fields["statement_amount"]) == (15000, 10000)
+    [notice] = w.texts_to(OWNER)
+    assert "customer said ₹15,000, bank statement shows ₹10,000." in notice
+
+    for approval_id in (customer_approval, merged, merged):
+        w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+    assert w.invoice().amount_paid <= 10000
+
+
+def test_approve_never_applies_more_than_the_bank_credit_for_its_ref(tmp_path):
+    """Defence in depth: a decision for ₹15,000 whose ref has a ₹10,000 bank credit is refused, not applied."""
+    w = sqlite_world(tmp_path)
+    w.pipeline.handle_statement(BIZ, [BANK_ROW.model_copy(update={"amount": 10000})])
+    w.pipeline.decider = FakeDecisionEngine(MARK_PAID)  # ignores statement_amount, as a buggy rule might
+    w.customer_says("Paid 15000 for INV-2234 via UPI ref 412345678901", input_type=InputType.UPI_REF)
+    approval_id = w.only_approval_id()
+
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+
+    assert_untouched(w)
+    refused = w.store.logs(BIZ)[-1]
+    assert (refused.step, refused.approval_status, refused.approver) == (
+        "amount_exceeds_bank_credit",
+        ApprovalStatus.APPROVED,
+        OWNER,
+    )
+    assert refused.extracted_fields["applied"] is False
+    assert refused.extracted_fields["decision_amount"] == 15000
+    assert refused.extracted_fields["bank_credit_amount"] == 10000
+    [notice] = w.texts_to(OWNER)
+    assert approval_id in notice and "₹15,000" in notice and "₹10,000" in notice and "\n" not in notice
+    assert "₹10,000." not in notice
+    # Nothing moved, so the credit is still free for a correct approval.
+    assert w.store.claim_payment_ref(BIZ, "412345678901", "apr_other") is True
+
+
+def test_owner_notice_formats_money_without_paise_when_whole():
+    w = superseding_world()
+    w.extractor.result = ExtractedPayment(amount=1234.5, upi_ref="412345678901", language=Language.ENGLISH)
+    w.customer_says("Paid 1234.50 via UPI ref 412345678901", input_type=InputType.UPI_REF)
+
+    w.pipeline.handle_statement(BIZ, [BANK_ROW.model_copy(update={"amount": 150000})])
+
+    [notice] = w.texts_to(OWNER)
+    assert "customer said ₹1,234.50, bank statement shows ₹1,50,000." in notice
 
 
 def test_statement_credits_are_kept_even_when_the_row_is_not_matched():

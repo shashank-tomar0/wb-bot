@@ -112,7 +112,9 @@ class Pipeline:
         for payment in payments:
             trace = _Trace(business_id, None, InputType.STATEMENT_ROW)
             decision, _, invoice = self._decide(payment, rules, trace)
-            if decision.action != Action.ASK_CLARIFICATION and _needs_approval(decision):
+            # A row that matches no invoice still carries the bank amount for a pending approval on its ref.
+            pending_for_row = self._pending_for_ref(business_id, payment.upi_ref) is not None
+            if pending_for_row or (decision.action != Action.ASK_CLARIFICATION and _needs_approval(decision)):
                 self._request_approval(rules, decision, payment, invoice, None, trace)
 
     def handle_owner_reply(self, sender: str, approval_id: str, choice: ApprovalStatus) -> None:
@@ -141,6 +143,8 @@ class Pipeline:
         decision = approval.decision
         invoice = self.store.get_invoice(business_id, decision.invoice_id) if decision.invoice_id else None
         applied = decision.action in MONEY_ACTIONS and invoice is not None and bool(decision.amount)
+        if applied and not self._within_bank_credit(approval, trace, sender):
+            return
         # Claim only after our Approve won resolve_approval, so a lost race never strands the bank credit.
         if applied and not self._claim(approval, trace, sender):
             return
@@ -315,6 +319,24 @@ class Pipeline:
             return None
         return next((a for a in self.store.pending_approvals(business_id) if a.payment_ref == payment_ref), None)
 
+    def _within_bank_credit(self, approval: ApprovalRecord, trace: _Trace, approver: str) -> bool:
+        """Never apply more than the bank credited for this ref, whatever the decision says."""
+        if not approval.payment_ref:
+            return True
+        credit = self.store.find_statement_credit(approval.business_id, approval.payment_ref)
+        amount = approval.decision.amount
+        if credit is None or credit.amount is None or _money(amount) <= _money(credit.amount):
+            return True
+        numbers = {"applied": False, "decision_amount": amount, "bank_credit_amount": credit.amount}
+        refused = replace(trace, extracted_fields=trace.extracted_fields | numbers)
+        self._log(refused, "amount_exceeds_bank_credit", ApprovalStatus.APPROVED, approver=approver)
+        self.messenger.send_text(
+            self._rules(approval.business_id).owner_phone,
+            f"Not applied: {approval.approval_id} is for {_inr(amount)} but the bank credit for UPI ref "
+            f"{approval.payment_ref} is {_inr(credit.amount)}, so no payment was recorded.",
+        )
+        return False
+
     def _claim(self, approval: ApprovalRecord, trace: _Trace, approver: str) -> bool:
         """Bind the bank credit to this APPROVED approval before money moves. A credit applied elsewhere is refused."""
         if not approval.payment_ref:
@@ -373,7 +395,17 @@ def _money(amount: float | None) -> float | None:
 
 
 def _inr(amount: float | None) -> str:
-    return f"₹{amount:,.2f}" if amount is not None else "no amount"
+    """Indian grouping, paise only when not whole: 150000 -> ₹1,50,000, 1234.5 -> ₹1,234.50."""
+    if amount is None:
+        return "no amount"
+    rupees, paise = divmod(round(abs(amount) * 100), 100)
+    head, tail = str(rupees)[:-3], str(rupees)[-3:]
+    groups = []
+    while head:
+        groups.insert(0, head[-2:])
+        head = head[:-2]
+    sign = "-" if amount < 0 else ""
+    return f"{sign}₹{','.join([*groups, tail])}" + (f".{paise:02d}" if paise else "")
 
 
 def _untoned(decision: Decision) -> Decision:
