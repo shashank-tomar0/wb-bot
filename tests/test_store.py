@@ -10,6 +10,7 @@ from app.domain import (
     Action,
     ApprovalRecord,
     ApprovalStatus,
+    BalanceChangedError,
     BusinessRules,
     Decision,
     ExtractedPayment,
@@ -258,6 +259,74 @@ def test_concurrent_payments_do_not_lose_updates(db_path, shared):
     assert errors == []
     got = SqliteStore(db_path).get_invoice("biz_1", "INV-1")
     assert (got.amount_paid, got.status) == (800.0, InvoiceStatus.PARTIAL)
+
+
+def test_apply_payment_with_matching_expected_balance_applies(db_path):
+    SqliteStore(db_path).upsert_invoices("biz_1", [invoice("INV-1", 1000.0, amount_paid=400.0)])
+    got = SqliteStore(db_path).apply_payment("biz_1", "INV-1", 600.0, expected_balance=600.0)
+    assert (got.amount_paid, got.status) == (1000.0, InvoiceStatus.PAID)
+    assert SqliteStore(db_path).get_invoice("biz_1", "INV-1") == got
+
+
+def test_apply_payment_compares_expected_balance_at_two_decimals(db_path):
+    SqliteStore(db_path).upsert_invoices("biz_1", [invoice("INV-1", 100.0, amount_paid=89.9)])
+    got = SqliteStore(db_path).apply_payment("biz_1", "INV-1", 10.1, expected_balance=10.1)
+    assert (got.amount_paid, got.status) == (100.0, InvoiceStatus.PAID)
+
+
+def test_apply_payment_with_stale_expected_balance_changes_nothing(db_path):
+    SqliteStore(db_path).upsert_invoices("biz_1", [invoice("INV-1", 1000.0, amount_paid=400.0)])
+    before = SqliteStore(db_path).get_invoice("biz_1", "INV-1")
+    with pytest.raises(BalanceChangedError):
+        SqliteStore(db_path).apply_payment("biz_1", "INV-1", 1000.0, expected_balance=1000.0)
+    assert SqliteStore(db_path).get_invoice("biz_1", "INV-1") == before
+
+
+def test_apply_payment_with_expected_balance_on_unknown_invoice_raises_key_error(db_path):
+    with pytest.raises(KeyError):
+        SqliteStore(db_path).apply_payment("biz_1", "INV-404", 100.0, expected_balance=100.0)
+
+
+def test_store_stays_usable_after_a_balance_changed_refusal(db_path):
+    store = SqliteStore(db_path)
+    store.upsert_invoices("biz_1", [invoice("INV-1", 1000.0)])
+    with pytest.raises(BalanceChangedError):
+        store.apply_payment("biz_1", "INV-1", 500.0, expected_balance=999.0)
+    assert store.apply_payment("biz_1", "INV-1", 500.0, expected_balance=1000.0).amount_paid == 500.0
+
+
+@pytest.mark.parametrize("shared", [True, False], ids=["shared_connection", "separate_connections"])
+def test_concurrent_compare_and_apply_has_exactly_one_winner(db_path, shared):
+    SqliteStore(db_path).upsert_invoices("biz_1", [invoice("INV-1", 15000.0)])
+    stores = [SqliteStore(db_path)] * 2 if shared else [SqliteStore(db_path), SqliteStore(db_path)]
+    barrier = threading.Barrier(2)
+    applied: list[Invoice] = []
+    refused: list[BalanceChangedError] = []
+    errors: list[BaseException] = []
+
+    def pay(store: SqliteStore) -> None:
+        try:
+            barrier.wait()
+            applied.append(store.apply_payment("biz_1", "INV-1", 15000.0, expected_balance=15000.0))
+        except BalanceChangedError as e:
+            refused.append(e)
+        except BaseException as e:  # surfaced below
+            errors.append(e)
+
+    old_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=pay, args=(s,)) for s in stores]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(old_interval)
+    assert errors == []
+    assert (len(applied), len(refused)) == (1, 1)
+    got = SqliteStore(db_path).get_invoice("biz_1", "INV-1")
+    assert (got.amount_paid, got.status) == (15000.0, InvoiceStatus.PAID)
 
 
 def test_file_db_parent_directory_is_created(tmp_path):

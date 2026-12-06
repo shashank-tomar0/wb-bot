@@ -12,6 +12,7 @@ from pathlib import Path
 from app.domain import (
     ApprovalRecord,
     ApprovalStatus,
+    BalanceChangedError,
     BusinessRules,
     ExtractedPayment,
     Invoice,
@@ -125,9 +126,11 @@ class SqliteStore:
         )
         return Invoice.model_validate_json(rows[0]["data"]) if rows else None
 
-    def apply_payment(self, business_id: str, invoice_id: str, amount: float) -> Invoice:
-        # Read-compute-write inside one BEGIN IMMEDIATE transaction under the connection lock: no lost updates
-        # between threads on this connection or between connections to the same file.
+    def apply_payment(
+        self, business_id: str, invoice_id: str, amount: float, *, expected_balance: float | None = None
+    ) -> Invoice:
+        # Read-check-compute-write inside one BEGIN IMMEDIATE transaction under the connection lock: no lost updates
+        # and no stale balance check between threads on this connection or between connections to the same file.
         with self._write() as conn:
             row = conn.execute(
                 "SELECT data FROM invoices WHERE business_id = ? AND invoice_id = ?", (business_id, invoice_id)
@@ -135,6 +138,8 @@ class SqliteStore:
             if row is None:
                 raise KeyError((business_id, invoice_id))
             inv = Invoice.model_validate_json(row["data"])
+            if expected_balance is not None and round(inv.balance, 2) != round(expected_balance, 2):
+                raise BalanceChangedError(f"{invoice_id}: balance {inv.balance} != expected {expected_balance}")
             paid = round(inv.amount_paid + amount, 2)
             status = InvoiceStatus.PAID if paid >= round(inv.amount_due, 2) else InvoiceStatus.PARTIAL
             inv = inv.model_copy(update={"amount_paid": paid, "status": status})
