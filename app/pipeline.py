@@ -1,0 +1,235 @@
+"""Orchestrates customer messages and statement rows through extract, match, decide and owner approval."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
+
+from app.domain import (
+    Action,
+    ApprovalRecord,
+    ApprovalStatus,
+    BusinessRules,
+    Decision,
+    ExtractedPayment,
+    InboundMessage,
+    InputType,
+    Invoice,
+    Language,
+    LogRecord,
+    MatchResult,
+    PendingApproval,
+)
+from app.ports import DecisionEngine, InvoiceMatcher, Messenger, PaymentExtractor, ReplyWriter, Store, Transcriber
+
+MONEY_ACTIONS = {Action.MARK_PAID, Action.MARK_PARTIAL}
+OWNER_CHOICES = {ApprovalStatus.APPROVED, ApprovalStatus.REJECTED, ApprovalStatus.NEEDS_INFO}
+
+
+@dataclass
+class _Trace:
+    """The spec 5.8 fields known so far for one input, copied into every LogRecord it produces."""
+
+    business_id: str
+    customer_id: str | None
+    input_type: InputType
+    input_language: Language | None = None
+    extracted_fields: dict = field(default_factory=dict)
+    match_candidate: str | None = None
+    match_confidence: float | None = None
+    rule_applied: str | None = None
+    decision: Action | None = None
+
+    @classmethod
+    def from_approval(cls, approval: ApprovalRecord) -> _Trace:
+        return cls(
+            business_id=approval.business_id,
+            customer_id=approval.customer_phone,
+            input_type=approval.input_type,
+            input_language=approval.language,
+            extracted_fields=approval.extracted_fields,
+            match_candidate=approval.decision.invoice_id,
+            match_confidence=approval.match_confidence,
+            rule_applied=approval.decision.rule_applied,
+            decision=approval.decision.action,
+        )
+
+
+class Pipeline:
+    """Stateless between calls: everything an approval needs later lives in the Store, so restarts are safe."""
+
+    def __init__(
+        self,
+        store: Store,
+        extractor: PaymentExtractor,
+        transcriber: Transcriber,
+        matcher: InvoiceMatcher,
+        decider: DecisionEngine,
+        replies: ReplyWriter,
+        messenger: Messenger,
+        clock: Callable[[], datetime],
+    ):
+        self.store = store
+        self.extractor = extractor
+        self.transcriber = transcriber
+        self.matcher = matcher
+        self.decider = decider
+        self.replies = replies
+        self.messenger = messenger
+        self.clock = clock
+
+    def handle_customer_message(self, msg: InboundMessage) -> None:
+        rules = self._rules(msg.business_id)
+        trace = _Trace(msg.business_id, msg.sender_phone, msg.input_type)
+        text = msg.text or ""
+        if msg.input_type == InputType.VOICE:
+            audio = self.messenger.download_media(msg.media_url or "")
+            text = self.transcriber.transcribe(audio, msg.media_content_type or "")
+            trace.extracted_fields = {"transcript": text}
+            self._log(trace, "transcribe")
+
+        payment = self.extractor.extract(text)
+        decision, match, invoice = self._decide(payment, rules, trace)
+        if decision.action == Action.ASK_CLARIFICATION:
+            # The rule engine may carry its guess in decision.invoice_id; never act on it here.
+            candidates = [c.invoice_id for c in match.candidates]
+            body = self.replies.customer_reply(_untoned(decision), payment.language, None, candidates=candidates)
+            status = ApprovalStatus.NOT_REQUIRED
+        elif _needs_approval(decision):
+            self._request_approval(rules, decision, payment, invoice, msg.sender_phone, trace)
+            body = self.replies.pending_acknowledgement(payment.language, invoice)
+            status = ApprovalStatus.PENDING
+        else:
+            body = self.replies.customer_reply(_untoned(decision), payment.language, invoice)
+            status = ApprovalStatus.NOT_REQUIRED
+        self.messenger.send_text(msg.sender_phone, body)
+        self._log(trace, "customer_reply", status, message=body)
+
+    def handle_statement(self, business_id: str, payments: list[ExtractedPayment]) -> None:
+        rules = self._rules(business_id)
+        for payment in payments:
+            trace = _Trace(business_id, None, InputType.STATEMENT_ROW)
+            decision, _, invoice = self._decide(payment, rules, trace)
+            if decision.action != Action.ASK_CLARIFICATION and _needs_approval(decision):
+                self._request_approval(rules, decision, payment, invoice, None, trace)
+
+    def handle_owner_reply(self, sender: str, approval_id: str, choice: ApprovalStatus) -> None:
+        if choice not in OWNER_CHOICES:
+            raise ValueError(f"not an owner choice: {choice}")
+        approval = self.store.get_approval(approval_id)
+        if approval is None:
+            return
+        business_id = approval.business_id
+        rules = self._rules(business_id)
+        trace = _Trace.from_approval(approval)
+        if sender != rules.owner_phone:
+            self._log(trace, "owner_reply_refused", approval.status, approver=sender)
+            return
+        self.expire_approvals(business_id)
+
+        # resolve_approval is the only gate: it fails for double, late or concurrent replies.
+        if not self.store.resolve_approval(approval_id, choice, sender):
+            current = self.store.get_approval(approval_id)
+            self._log(trace, "approval_not_pending", current.status if current else choice, approver=sender)
+            return
+        if choice != ApprovalStatus.APPROVED:
+            self._log(trace, "approval_held", choice, approver=sender)
+            return
+
+        decision = approval.decision
+        invoice = self.store.get_invoice(business_id, decision.invoice_id) if decision.invoice_id else None
+        applied = decision.action in MONEY_ACTIONS and invoice is not None and bool(decision.amount)
+        if applied:
+            invoice = self.store.apply_payment(business_id, invoice.invoice_id, decision.amount)
+        self._log(trace, "payment_applied" if applied else "approved", ApprovalStatus.APPROVED, approver=sender)
+
+        if approval.customer_phone:
+            body = self.replies.customer_reply(_untoned(decision), approval.language, invoice)
+            self.messenger.send_text(approval.customer_phone, body)
+            self._log(trace, "customer_reply", ApprovalStatus.APPROVED, approver=sender, message=body)
+
+    def expire_approvals(self, business_id: str) -> None:
+        rules = self._rules(business_id)
+        deadline = self.clock() - timedelta(minutes=rules.approval_timeout_minutes)
+        for approval in self.store.pending_approvals(business_id):
+            if approval.requested_at > deadline:
+                continue
+            if self.store.resolve_approval(approval.approval_id, ApprovalStatus.TIMED_OUT, "system"):
+                self._log(_Trace.from_approval(approval), "approval_held", ApprovalStatus.TIMED_OUT)
+
+    def _decide(
+        self, payment: ExtractedPayment, rules: BusinessRules, trace: _Trace
+    ) -> tuple[Decision, MatchResult, Invoice | None]:
+        trace.input_language = payment.language
+        trace.extracted_fields = payment.model_dump(mode="json")
+        self._log(trace, "extract")
+
+        match = self.matcher.match(payment, self.store.open_invoices(rules.business_id), rules)
+        if match.best:
+            trace.match_candidate, trace.match_confidence = match.best.invoice_id, match.best.score
+        self._log(trace, "match")
+
+        invoice = self.store.get_invoice(rules.business_id, match.best.invoice_id) if match.best else None
+        decision = self.decider.decide(payment, match, invoice, rules, self.clock().date())
+        trace.rule_applied, trace.decision = decision.rule_applied, decision.action
+        gated = decision.action != Action.ASK_CLARIFICATION and _needs_approval(decision)
+        self._log(trace, "decide", ApprovalStatus.PENDING if gated else ApprovalStatus.NOT_REQUIRED)
+        return decision, match, invoice
+
+    def _request_approval(
+        self,
+        rules: BusinessRules,
+        decision: Decision,
+        payment: ExtractedPayment,
+        invoice: Invoice | None,
+        customer_phone: str | None,
+        trace: _Trace,
+    ) -> None:
+        pending = PendingApproval(
+            decision=decision,
+            customer_phone=customer_phone,
+            language=payment.language,
+            input_type=trace.input_type,
+            extracted_fields=trace.extracted_fields,
+            match_confidence=trace.match_confidence,
+            requested_at=self.clock(),
+        )
+        approval_id = self.store.create_approval(rules.business_id, pending)
+        prompt = self.replies.owner_approval_prompt(decision, payment, invoice)
+        self.messenger.send_approval_request(rules.owner_phone, approval_id, prompt)
+        self._log(trace, "approval_requested", ApprovalStatus.PENDING)
+
+    def _rules(self, business_id: str) -> BusinessRules:
+        rules = self.store.get_rules(business_id)
+        if rules is None:
+            raise LookupError(f"no rules for business {business_id}")
+        return rules
+
+    def _log(
+        self,
+        trace: _Trace,
+        step: str,
+        status: ApprovalStatus = ApprovalStatus.NOT_REQUIRED,
+        approver: str | None = None,
+        message: str | None = None,
+    ) -> None:
+        self.store.append_log(
+            LogRecord(
+                timestamp=self.clock(),
+                **asdict(trace),
+                approval_status=status,
+                approver=approver,
+                final_message_sent=message,
+                step=step,
+            )
+        )
+
+
+def _needs_approval(decision: Decision) -> bool:
+    return decision.requires_approval or decision.action in MONEY_ACTIONS
+
+
+def _untoned(decision: Decision) -> Decision:
+    """Reminder tone belongs to reminders only; replies and confirmations never carry it."""
+    return decision.model_copy(update={"reminder_tone": None})
