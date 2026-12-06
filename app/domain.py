@@ -8,6 +8,10 @@ from enum import StrEnum
 from pydantic import BaseModel, Field
 
 
+class BalanceChangedError(Exception):
+    """apply_payment refused: the invoice balance is not the one the approval was checked against."""
+
+
 class InputType(StrEnum):
     TEXT = "text"
     VOICE = "voice"

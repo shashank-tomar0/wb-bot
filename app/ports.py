@@ -53,8 +53,14 @@ class Store(Protocol):
     def upsert_invoices(self, business_id: str, invoices: list[Invoice]) -> None: ...
     def open_invoices(self, business_id: str) -> list[Invoice]: ...
     def get_invoice(self, business_id: str, invoice_id: str) -> Invoice | None: ...
-    def apply_payment(self, business_id: str, invoice_id: str, amount: float) -> Invoice:
-        """Atomic increment of amount_paid, rounded to 2 decimals; PAID when balance reaches 0. KeyError if unknown."""
+    def apply_payment(
+        self, business_id: str, invoice_id: str, amount: float, *, expected_balance: float | None = None
+    ) -> Invoice:
+        """Atomic increment of amount_paid, rounded to 2 decimals; PAID when balance reaches 0. KeyError if unknown.
+
+        With `expected_balance`, the check and the increment happen in one transaction: if the current balance differs
+        (2 decimals), nothing changes and BalanceChangedError is raised.
+        """
         ...
 
     def create_approval(self, business_id: str, approval: PendingApproval) -> str: ...
@@ -69,7 +75,10 @@ class Store(Protocol):
         ...
 
     def save_statement_credits(self, business_id: str, credits: list[ExtractedPayment]) -> None:
-        """Keep statement credit rows so a customer's UPI ref can be checked against the bank record."""
+        """Keep statement credit rows so a customer's UPI ref can be checked against the bank record.
+
+        An existing credit for the same business + ref is never replaced: the first bank record is the evidence.
+        """
         ...
 
     def find_statement_credit(self, business_id: str, upi_ref: str) -> ExtractedPayment | None: ...
