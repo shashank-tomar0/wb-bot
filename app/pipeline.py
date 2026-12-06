@@ -114,8 +114,11 @@ class Pipeline:
     def handle_statement(self, business_id: str, payments: list[ExtractedPayment]) -> None:
         rules = self._rules(business_id)
         self.store.save_statement_credits(business_id, payments)
-        for payment in payments:
+        for row in payments:
             trace = _Trace(business_id, None, InputType.STATEMENT_ROW)
+            payment = self._stored_credit(business_id, row, trace)
+            if payment is None:
+                continue
             decision, _, invoice = self._decide(payment, rules, trace)
             # A row that matches no invoice still carries the bank amount for a pending approval on its ref.
             pending_for_row = self._pending_for_ref(business_id, payment.upi_ref) is not None
@@ -180,6 +183,17 @@ class Pipeline:
                 continue
             if self.store.resolve_approval(approval.approval_id, ApprovalStatus.TIMED_OUT, "system"):
                 self._log(_Trace.from_approval(approval), "approval_held", ApprovalStatus.TIMED_OUT)
+
+    def _stored_credit(self, business_id: str, row: ExtractedPayment, trace: _Trace) -> ExtractedPayment | None:
+        """The first stored bank record for the row's ref; None when the row contradicts it (logged, not acted on)."""
+        credit = self.store.find_statement_credit(business_id, row.upi_ref) if row.upi_ref else None
+        if credit is None:
+            return row
+        if _money(credit.amount) == _money(row.amount):
+            return credit
+        numbers = {"stored_amount": credit.amount, "uploaded_amount": row.amount, "row": row.model_dump(mode="json")}
+        self._log(replace(trace, extracted_fields=numbers), "statement_credit_conflict")
+        return None
 
     def _verify_against_statement(self, business_id: str, payment: ExtractedPayment) -> tuple[ExtractedPayment, dict]:
         """Attach the bank amount as statement_amount; the rule engine decides on a conflict. Approval still gates."""

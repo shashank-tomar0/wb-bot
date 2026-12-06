@@ -743,6 +743,68 @@ def test_customer_ref_for_an_approval_already_carrying_their_phone_is_a_plain_du
     assert w.store.claim_payment_ref(BIZ, "412345678901", "apr_other") is True
 
 
+# --- the stored bank credit is the evidence on re-upload (WB-34) ---------------------------------------------------
+
+
+def test_statement_reupload_with_another_amount_for_a_stored_ref_keeps_the_approval_and_logs_the_conflict(tmp_path):
+    w = customer_ref_world(tmp_path)
+    w.pipeline.handle_statement(BIZ, [BANK_ROW.model_copy(update={"amount": 4000})])
+    [original] = pending_ids(w)
+    assert w.store.get_approval(original).decision.rule_applied == "partial_payment_hold"
+
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+
+    assert pending_ids(w) == [original]
+    assert len(w.approval_requests()) == 1
+    assert w.texts_to(OWNER) == []
+    assert "approval_superseded" not in w.steps()
+    conflict = w.store.logs(BIZ)[-1]
+    assert (conflict.step, conflict.input_type) == ("statement_credit_conflict", InputType.STATEMENT_ROW)
+    fields = conflict.extracted_fields
+    assert (fields["stored_amount"], fields["uploaded_amount"]) == (4000, 15000)
+    assert fields["row"]["upi_ref"] == "412345678901"
+    assert fields["row"]["amount"] == 15000
+
+
+def test_conflicting_reupload_after_the_approval_ended_creates_no_new_approval(tmp_path):
+    w = customer_ref_world(tmp_path)
+    w.pipeline.handle_statement(BIZ, [BANK_ROW.model_copy(update={"amount": 4000})])
+    w.pipeline.handle_owner_reply(OWNER, w.only_approval_id(), ApprovalStatus.REJECTED)
+
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+
+    assert pending_ids(w) == []
+    assert len(w.approval_requests()) == 1
+    assert w.steps()[-1] == "statement_credit_conflict"
+
+
+def test_two_rows_for_one_ref_in_one_upload_use_the_first_as_the_evidence(tmp_path):
+    w = customer_ref_world(tmp_path)
+
+    w.pipeline.handle_statement(BIZ, [BANK_ROW.model_copy(update={"amount": 4000}), BANK_ROW])
+
+    [approval] = w.store.pending_approvals(BIZ)
+    assert approval.decision.amount == 4000
+    assert len(w.approval_requests()) == 1
+    assert w.steps()[-1] == "statement_credit_conflict"
+
+
+def test_reupload_row_with_the_stored_amount_is_decided_on_the_stored_record(tmp_path):
+    w = customer_ref_world(tmp_path)
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+    [original] = pending_ids(w)
+
+    w.pipeline.handle_statement(BIZ, [BANK_ROW.model_copy(update={"payer_name": "R TRADERS", "raw_text": "edited"})])
+
+    assert pending_ids(w) == [original]
+    assert w.steps()[-1] == "duplicate_payment_ref"
+    extract = [r for r in w.store.logs(BIZ) if r.step == "extract"][-1]
+    assert (extract.extracted_fields["payer_name"], extract.extracted_fields["raw_text"]) == (
+        "RAJESH TRADERS",
+        "UPI/412345678901/RAJESH TRADERS",
+    )
+
+
 # --- approve re-checks the invoice; unsent prompts are not approvable; reasons in the log (WB-29) ------------------
 
 
