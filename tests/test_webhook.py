@@ -269,7 +269,8 @@ def test_lone_1_from_owner_approves_the_single_pending_approval():
 def test_lone_1_with_two_pending_asks_the_owner_for_the_ref_and_changes_nothing():
     world = World(ExtractedPayment(amount=10000, invoice_ref="INV-2234"))
     world.customer_says("paid 10000")
-    world.customer_says("paid 10000 again")
+    world.extractor.result = ExtractedPayment(amount=5000, invoice_ref="INV-2234")  # a repeat claim is a duplicate
+    world.customer_says("paid 5000 more")
     first, second = world.approval_ids()
 
     world.owner_says("1")
@@ -284,12 +285,13 @@ def test_lone_1_with_two_pending_asks_the_owner_for_the_ref_and_changes_nothing(
 def test_typed_choice_with_ref_resolves_that_approval():
     world = World(ExtractedPayment(amount=10000, invoice_ref="INV-2234"))
     world.customer_says("paid 10000")
-    world.customer_says("paid 10000 again")
+    world.extractor.result = ExtractedPayment(amount=5000, invoice_ref="INV-2234")  # a repeat claim is a duplicate
+    world.customer_says("paid 5000 more")
     first, second = world.approval_ids()
 
     world.owner_says(f"1 {second}")
 
-    assert world.invoice().amount_paid == 10000
+    assert world.invoice().amount_paid == 5000
     pending = world.client.get("/approvals", headers={"X-Admin-Token": ADMIN}).json()
     assert [a["approval_id"] for a in pending] == [first]
 
@@ -356,7 +358,8 @@ def test_distinct_message_sids_are_each_processed():
     form = {"From": f"whatsapp:{CUSTOMER}", "Body": "paid 10000"}
 
     world.post_twilio(form, sid="SM1")
-    world.post_twilio(form, sid="SM2")
+    world.extractor.result = ExtractedPayment(amount=5000, invoice_ref="INV-2234")  # a repeat claim is a duplicate
+    world.post_twilio(form | {"Body": "paid 5000"}, sid="SM2")
 
     assert len(world.approval_ids()) == 2
 

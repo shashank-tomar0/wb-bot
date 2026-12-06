@@ -741,6 +741,178 @@ def test_customer_ref_for_an_approval_already_carrying_their_phone_is_a_plain_du
     assert w.store.claim_payment_ref(BIZ, "412345678901", "apr_other") is True
 
 
+# --- approve re-checks the invoice; unsent prompts are not approvable; reasons in the log (WB-29) ------------------
+
+
+def approve_every_request(w: World) -> None:
+    for request in w.approval_requests():
+        w.pipeline.handle_owner_reply(OWNER, request["approval_id"], ApprovalStatus.APPROVED)
+
+
+def customer_pays(w: World, amount: float, upi_ref: str | None = None) -> None:
+    w.extractor.result = ExtractedPayment(
+        amount=amount, invoice_ref="INV-2234", upi_ref=upi_ref, language=Language.ENGLISH
+    )
+    w.customer_says(f"Paid {amount} for INV-2234" + (f" via UPI ref {upi_ref}" if upi_ref else ""))
+
+
+def test_same_text_sent_twice_without_ref_pays_the_invoice_once(tmp_path):
+    w = sqlite_world(tmp_path)
+    customer_pays(w, 15000)
+    [first] = pending_ids(w)
+
+    customer_pays(w, 15000)
+
+    assert pending_ids(w) == [first]
+    assert len(w.approval_requests()) == 1
+    duplicate = w.store.logs(BIZ)[-2]
+    assert (duplicate.step, duplicate.approval_status) == ("duplicate_request", ApprovalStatus.PENDING)
+    assert duplicate.extracted_fields["existing_approval_id"] == first
+    assert w.texts_to(CUSTOMER)[-1] == w.pipeline.replies.pending_acknowledgement(Language.ENGLISH, w.invoice())
+    approve_every_request(w)
+    assert w.invoice().amount_paid == 15000
+
+
+def test_same_amount_for_another_invoice_is_not_a_duplicate(tmp_path):
+    w = sqlite_world(tmp_path)
+    w.store.upsert_invoices(
+        BIZ,
+        [
+            Invoice(
+                invoice_id="INV-2236",
+                customer_name="Rajesh Traders",
+                customer_phone=CUSTOMER,
+                amount_due=15000,
+                due_date=date(2026, 11, 24),
+                credit_term_days=30,
+            )
+        ],
+    )
+    customer_pays(w, 15000)
+    w.extractor.result = ExtractedPayment(amount=15000, invoice_ref="INV-2236", language=Language.ENGLISH)
+
+    w.customer_says("Paid 15000 for INV-2236")
+
+    assert len(pending_ids(w)) == 2
+    assert "duplicate_request" not in w.steps()
+
+
+def test_two_refs_for_one_invoice_both_approved_pay_it_once_and_tell_the_owner(tmp_path):
+    w = sqlite_world(tmp_path)
+    customer_pays(w, 15000, upi_ref="412345678901")
+    customer_pays(w, 15000, upi_ref="499999999999")
+    [first, second] = pending_ids(w)
+
+    approve_every_request(w)
+
+    assert w.invoice().amount_paid == 15000
+    assert w.invoice().status == InvoiceStatus.PAID
+    stale = w.store.logs(BIZ)[-1]
+    assert (stale.step, stale.approval_status, stale.approver) == ("stale_decision", ApprovalStatus.APPROVED, OWNER)
+    numbers = stale.extracted_fields
+    assert numbers["applied"] is False
+    assert (numbers["decision_action"], numbers["decision_amount"]) == (Action.MARK_PAID, 15000)
+    assert (numbers["invoice_balance"], numbers["invoice_status"]) == (0, InvoiceStatus.PAID)
+    [notice] = w.texts_to(OWNER)
+    assert second in notice and "INV-2234" in notice and "₹15,000" in notice and "₹0" in notice
+    assert "\n" not in notice
+    # The stale approval took no claim, so its credit is still free.
+    assert w.store.claim_payment_ref(BIZ, "499999999999", "apr_other") is True
+    assert w.steps().count("payment_applied") == 1
+    assert len(w.texts_to(CUSTOMER)) == 3  # two acknowledgements and one confirmation
+
+
+def test_partial_approval_after_invoice_amount_lowered_to_it_applies_nothing(tmp_path):
+    w = sqlite_world(tmp_path)
+    customer_pays(w, 10000)
+    approval_id = w.only_approval_id()
+    assert w.store.get_approval(approval_id).decision.rule_applied == "partial_payment_hold"
+    w.store.upsert_invoices(BIZ, [w.invoice().model_copy(update={"amount_due": 10000})])
+
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+
+    assert (w.invoice().amount_paid, w.invoice().status) == (0, InvoiceStatus.OPEN)
+    stale = w.store.logs(BIZ)[-1]
+    assert stale.step == "stale_decision"
+    assert (stale.extracted_fields["decision_amount"], stale.extracted_fields["invoice_balance"]) == (10000, 10000)
+    [notice] = w.texts_to(OWNER)
+    assert approval_id in notice and "₹10,000" in notice
+
+
+def test_partial_approval_on_unchanged_invoice_is_applied(tmp_path):
+    w = sqlite_world(tmp_path)
+    customer_pays(w, 10000)
+
+    w.pipeline.handle_owner_reply(OWNER, w.only_approval_id(), ApprovalStatus.APPROVED)
+
+    assert (w.invoice().amount_paid, w.invoice().status) == (10000, InvoiceStatus.PARTIAL)
+    assert "stale_decision" not in w.steps()
+
+
+class PromptFailingMessenger(FakeMessenger):
+    def __init__(self, failures: int):
+        super().__init__()
+        self.failures = failures
+
+    def send_approval_request(self, to, approval_id, body):
+        if self.failures:
+            self.failures -= 1
+            raise RuntimeError("twilio 503")
+        return super().send_approval_request(to, approval_id, body)
+
+
+def test_owner_prompt_that_cannot_be_sent_leaves_nothing_to_approve(tmp_path):
+    w = sqlite_world(tmp_path)
+    w.messenger = w.pipeline.messenger = PromptFailingMessenger(failures=1)
+
+    customer_pays(w, 15000)
+
+    assert w.store.pending_approvals(BIZ) == []
+    failed = w.store.logs(BIZ)[-2]
+    assert (failed.step, failed.approval_status, failed.approver) == (
+        "approval_prompt_failed",
+        ApprovalStatus.REJECTED,
+        "system",
+    )
+    assert failed.extracted_fields["error"] == "RuntimeError: twilio 503"
+    approval = w.store.get_approval(failed.extracted_fields["approval_id"])
+    assert (approval.status, approval.approver) == (ApprovalStatus.REJECTED, "system")
+    assert "approval_requested" not in w.steps()
+    w.pipeline.handle_owner_reply(OWNER, approval.approval_id, ApprovalStatus.APPROVED)
+    assert_untouched(w)
+
+
+def test_statement_row_whose_prompt_fails_does_not_stop_the_next_rows(tmp_path):
+    w = sqlite_world(tmp_path)
+    w.pipeline.matcher = FakeMatcher({"INV-2234": 0.93}, confident=True)
+    w.messenger = w.pipeline.messenger = PromptFailingMessenger(failures=1)
+
+    w.pipeline.handle_statement(BIZ, [BANK_ROW, BANK_ROW.model_copy(update={"upi_ref": "499999999999"})])
+
+    [pending] = w.store.pending_approvals(BIZ)
+    assert pending.payment_ref == "499999999999"
+    assert w.steps().count("approval_prompt_failed") == 1
+    assert w.steps().count("approval_requested") == 1
+
+
+def test_every_record_with_a_decision_carries_its_reason(tmp_path):
+    w = sqlite_world(tmp_path)
+    customer_pays(w, 15000)
+    w.pipeline.handle_owner_reply(OWNER, w.only_approval_id(), ApprovalStatus.APPROVED)
+
+    with_decision = [r for r in w.store.logs(BIZ) if r.decision is not None]
+    assert [r.step for r in with_decision] == [
+        "decide",
+        "approval_requested",
+        "customer_reply",
+        "payment_applied",
+        "customer_reply",
+    ]
+    reason = "Paid 15000.00 equals balance 15000.00 on INV-2234."
+    assert {r.rule_reason for r in with_decision} == {reason}
+    assert all(r.rule_reason is None for r in w.store.logs(BIZ) if r.decision is None)
+
+
 def test_owner_notice_formats_money_without_paise_when_whole():
     w = superseding_world()
     w.extractor.result = ExtractedPayment(amount=1234.5, upi_ref="412345678901", language=Language.ENGLISH)

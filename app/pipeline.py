@@ -16,6 +16,7 @@ from app.domain import (
     InboundMessage,
     InputType,
     Invoice,
+    InvoiceStatus,
     Language,
     LogRecord,
     MatchResult,
@@ -40,6 +41,7 @@ class _Trace:
     match_candidate: str | None = None
     match_confidence: float | None = None
     rule_applied: str | None = None
+    rule_reason: str | None = None
     decision: Action | None = None
 
     @classmethod
@@ -53,6 +55,7 @@ class _Trace:
             match_candidate=approval.decision.invoice_id,
             match_confidence=approval.match_confidence,
             rule_applied=approval.decision.rule_applied,
+            rule_reason=approval.decision.reason,
             decision=approval.decision.action,
         )
 
@@ -143,7 +146,9 @@ class Pipeline:
 
         decision = approval.decision
         invoice = self.store.get_invoice(business_id, decision.invoice_id) if decision.invoice_id else None
-        applied = decision.action in MONEY_ACTIONS and invoice is not None and bool(decision.amount)
+        applied = decision.action in MONEY_ACTIONS
+        if applied and not self._still_fits(approval, invoice, trace, sender):
+            return
         if applied and not self._within_bank_credit(approval, trace, sender):
             return
         # Claim only after our Approve won resolve_approval, so a lost race never strands the bank credit.
@@ -212,7 +217,7 @@ class Pipeline:
 
         invoice = self.store.get_invoice(rules.business_id, match.best.invoice_id) if match.best else None
         decision = self.decider.decide(payment, match, invoice, rules, self.clock().date())
-        trace.rule_applied, trace.decision = decision.rule_applied, decision.action
+        trace.rule_applied, trace.rule_reason, trace.decision = decision.rule_applied, decision.reason, decision.action
         gated = decision.action != Action.ASK_CLARIFICATION and _needs_approval(decision)
         self._log(trace, "decide", ApprovalStatus.PENDING if gated else ApprovalStatus.NOT_REQUIRED)
         return decision, match, invoice
@@ -227,13 +232,21 @@ class Pipeline:
         trace: _Trace,
     ) -> None:
         existing = self._pending_for_ref(rules.business_id, payment.upi_ref)
+        same_request = (
+            None if payment.upi_ref else self._pending_same_request(rules.business_id, decision, customer_phone)
+        )
         if existing and not self._supersede(rules, existing, payment, customer_phone, trace):
-            duplicate = replace(
-                trace, extracted_fields=trace.extracted_fields | {"existing_approval_id": existing.approval_id}
-            )
-            self._log(duplicate, "duplicate_payment_ref", ApprovalStatus.PENDING)
+            self._log_duplicate(trace, "duplicate_payment_ref", existing)
+        elif same_request:
+            self._log_duplicate(trace, "duplicate_request", same_request)
         elif not existing:
             self._create_approval(rules, decision, payment, invoice, customer_phone, trace)
+
+    def _log_duplicate(self, trace: _Trace, step: str, existing: ApprovalRecord) -> None:
+        duplicate = replace(
+            trace, extracted_fields=trace.extracted_fields | {"existing_approval_id": existing.approval_id}
+        )
+        self._log(duplicate, step, ApprovalStatus.PENDING)
 
     def _create_approval(
         self,
@@ -243,7 +256,9 @@ class Pipeline:
         invoice: Invoice | None,
         customer_phone: str | None,
         trace: _Trace,
-    ) -> str:
+    ) -> str | None:
+        """Returns the new approval id, or None when the owner prompt could not be sent and the approval was closed."""
+        prompt = self.replies.owner_approval_prompt(decision, payment, invoice)
         pending = PendingApproval(
             decision=decision,
             customer_phone=customer_phone,
@@ -255,8 +270,15 @@ class Pipeline:
             payment_ref=payment.upi_ref,
         )
         approval_id = self.store.create_approval(rules.business_id, pending)
-        prompt = self.replies.owner_approval_prompt(decision, payment, invoice)
-        self.messenger.send_approval_request(rules.owner_phone, approval_id, prompt)
+        try:
+            self.messenger.send_approval_request(rules.owner_phone, approval_id, prompt)
+        except Exception as exc:
+            # Nobody may approve a prompt the owner never saw, including the bare "1" reply to the only pending one.
+            self.store.resolve_approval(approval_id, ApprovalStatus.REJECTED, "system")
+            error = {"approval_id": approval_id, "error": f"{type(exc).__name__}: {exc}"}
+            failed = replace(trace, extracted_fields=trace.extracted_fields | error)
+            self._log(failed, "approval_prompt_failed", ApprovalStatus.REJECTED, approver="system")
+            return None
         self._log(trace, "approval_requested", ApprovalStatus.PENDING)
         return approval_id
 
@@ -311,8 +333,8 @@ class Pipeline:
         ids = {"superseded_approval_id": old.approval_id, "approval_id": new_id, "reason": reason}
         superseded = replace(merged_trace, extracted_fields=merged_trace.extracted_fields | ids)
         self._log(superseded, "approval_superseded", ApprovalStatus.REJECTED, approver="system")
-        if not new_amounts:
-            return True  # same money, now with the customer to confirm to; the new prompt is notice enough
+        if not new_amounts or new_id is None:
+            return True  # same money with the customer to confirm to, or no new prompt reached the owner
         why = (
             f"customer said {_inr(customer)}, bank statement shows {_inr(bank)}"
             if customer is not None and bank is not None and _money(customer) != _money(bank)
@@ -336,6 +358,48 @@ class Pipeline:
         if not payment_ref:
             return None
         return next((a for a in self.store.pending_approvals(business_id) if a.payment_ref == payment_ref), None)
+
+    def _pending_same_request(
+        self, business_id: str, decision: Decision, customer_phone: str | None
+    ) -> ApprovalRecord | None:
+        """A pending approval for the same invoice, amount and customer: the same claim sent again."""
+        return next(
+            (
+                a
+                for a in self.store.pending_approvals(business_id)
+                if a.decision.invoice_id == decision.invoice_id
+                and _money(a.decision.amount) == _money(decision.amount)
+                and a.customer_phone == customer_phone
+            ),
+            None,
+        )
+
+    def _still_fits(self, approval: ApprovalRecord, invoice: Invoice | None, trace: _Trace, approver: str) -> bool:
+        """The owner approved numbers from request time; apply them only if the invoice still says the same."""
+        decision = approval.decision
+        amount, balance = _money(decision.amount), invoice.balance if invoice else None
+        is_open = invoice is not None and invoice.status != InvoiceStatus.PAID
+        if is_open and amount is not None and balance is not None:
+            if decision.action == Action.MARK_PAID and amount == balance:
+                return True
+            if decision.action == Action.MARK_PARTIAL and 0 < amount < balance:
+                return True
+        numbers = {
+            "applied": False,
+            "decision_action": decision.action,
+            "decision_amount": decision.amount,
+            "invoice_balance": balance,
+            "invoice_status": invoice.status if invoice else None,
+        }
+        refused = replace(trace, extracted_fields=trace.extracted_fields | numbers)
+        self._log(refused, "stale_decision", ApprovalStatus.APPROVED, approver=approver)
+        now = f"its balance is now {_inr(balance)} ({invoice.status})" if invoice else "the invoice no longer exists"
+        self.messenger.send_text(
+            self._rules(approval.business_id).owner_phone,
+            f"Not applied: {approval.approval_id} was for {_inr(decision.amount)} on {decision.invoice_id} but "
+            f"{now}, so no payment was recorded.",
+        )
+        return False
 
     def _within_bank_credit(self, approval: ApprovalRecord, trace: _Trace, approver: str) -> bool:
         """Never apply more than the bank credited for this ref, whatever the decision says."""
