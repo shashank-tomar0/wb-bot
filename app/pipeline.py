@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 
 from app.domain import (
@@ -112,7 +112,9 @@ class Pipeline:
         for payment in payments:
             trace = _Trace(business_id, None, InputType.STATEMENT_ROW)
             decision, _, invoice = self._decide(payment, rules, trace)
-            if decision.action != Action.ASK_CLARIFICATION and _needs_approval(decision):
+            # A row that matches no invoice still carries the bank amount for a pending approval on its ref.
+            pending_for_row = self._pending_for_ref(business_id, payment.upi_ref) is not None
+            if pending_for_row or (decision.action != Action.ASK_CLARIFICATION and _needs_approval(decision)):
                 self._request_approval(rules, decision, payment, invoice, None, trace)
 
     def handle_owner_reply(self, sender: str, approval_id: str, choice: ApprovalStatus) -> None:
@@ -141,6 +143,11 @@ class Pipeline:
         decision = approval.decision
         invoice = self.store.get_invoice(business_id, decision.invoice_id) if decision.invoice_id else None
         applied = decision.action in MONEY_ACTIONS and invoice is not None and bool(decision.amount)
+        if applied and not self._within_bank_credit(approval, trace, sender):
+            return
+        # Claim only after our Approve won resolve_approval, so a lost race never strands the bank credit.
+        if applied and not self._claim(approval, trace, sender):
+            return
         if applied:
             invoice = self.store.apply_payment(business_id, invoice.invoice_id, decision.amount)
         self._log(trace, "payment_applied" if applied else "approved", ApprovalStatus.APPROVED, approver=sender)
@@ -162,7 +169,7 @@ class Pipeline:
                 self._log(_Trace.from_approval(approval), "approval_held", ApprovalStatus.TIMED_OUT)
 
     def _verify_against_statement(self, business_id: str, payment: ExtractedPayment) -> tuple[ExtractedPayment, dict]:
-        """The bank row's amount is authoritative; the customer's payer name is kept. Approval still gates."""
+        """Attach the bank amount as statement_amount; the rule engine decides on a conflict. Approval still gates."""
         if not payment.upi_ref:
             return payment, {}
         credit = self.store.find_statement_credit(business_id, payment.upi_ref)
@@ -174,13 +181,13 @@ class Pipeline:
             and credit.amount is not None
             and round(payment.amount, 2) != round(credit.amount, 2)
         ):
-            fields["customer_amount"] = payment.amount
             fields["statement_mismatch"] = (
                 f"Customer said {payment.amount:.2f}; bank credit {payment.upi_ref} shows {credit.amount:.2f}."
             )
         verified = payment.model_copy(
             update={
-                "amount": credit.amount if credit.amount is not None else payment.amount,
+                "amount": payment.amount if payment.amount is not None else credit.amount,
+                "statement_amount": credit.amount,
                 "payer_name": payment.payer_name or credit.payer_name,
             }
         )
@@ -214,6 +221,24 @@ class Pipeline:
         customer_phone: str | None,
         trace: _Trace,
     ) -> None:
+        existing = self._pending_for_ref(rules.business_id, payment.upi_ref)
+        if existing and not self._supersede(rules, existing, payment, customer_phone, trace):
+            duplicate = replace(
+                trace, extracted_fields=trace.extracted_fields | {"existing_approval_id": existing.approval_id}
+            )
+            self._log(duplicate, "duplicate_payment_ref", ApprovalStatus.PENDING)
+        elif not existing:
+            self._create_approval(rules, decision, payment, invoice, customer_phone, trace)
+
+    def _create_approval(
+        self,
+        rules: BusinessRules,
+        decision: Decision,
+        payment: ExtractedPayment,
+        invoice: Invoice | None,
+        customer_phone: str | None,
+        trace: _Trace,
+    ) -> str:
         pending = PendingApproval(
             decision=decision,
             customer_phone=customer_phone,
@@ -222,11 +247,111 @@ class Pipeline:
             extracted_fields=trace.extracted_fields,
             match_confidence=trace.match_confidence,
             requested_at=self.clock(),
+            payment_ref=payment.upi_ref,
         )
         approval_id = self.store.create_approval(rules.business_id, pending)
         prompt = self.replies.owner_approval_prompt(decision, payment, invoice)
         self.messenger.send_approval_request(rules.owner_phone, approval_id, prompt)
         self._log(trace, "approval_requested", ApprovalStatus.PENDING)
+        return approval_id
+
+    def _supersede(
+        self,
+        rules: BusinessRules,
+        old: ApprovalRecord,
+        payment: ExtractedPayment,
+        customer_phone: str | None,
+        trace: _Trace,
+    ) -> bool:
+        """Replace a pending approval for the same credit when the new input brings a different amount or the bank
+        amount. Returns False (plain duplicate) when the merged evidence adds nothing the pending approval lacks."""
+        old_payment = ExtractedPayment.model_validate(old.extracted_fields)
+        old_customer, old_bank = _evidence(old_payment, old.input_type)
+        new_customer, new_bank = _evidence(payment, trace.input_type)
+        different_amount = _money(payment.amount) != _money(old_payment.amount)
+        brings_bank = new_bank is not None and old_bank is None
+        customer = new_customer if new_customer is not None else old_customer
+        bank = new_bank if new_bank is not None else old_bank
+        adds_evidence = (_money(customer), _money(bank)) != (_money(old_customer), _money(old_bank))
+        if not (different_amount or brings_bank) or not adds_evidence:
+            return False
+
+        # The customer's message carries language, invoice ref and raw text; a statement row only fills gaps.
+        new_is_customer = trace.input_type != InputType.STATEMENT_ROW
+        base = payment if new_is_customer or old.input_type == InputType.STATEMENT_ROW else old_payment
+        other = old_payment if base is payment else payment
+        merged = base.model_copy(
+            update={
+                "amount": customer if customer is not None else bank,
+                "statement_amount": bank,
+                "payer_name": base.payer_name or other.payer_name,
+                "invoice_ref": base.invoice_ref or other.invoice_ref,
+            }
+        )
+        merged_trace = _Trace(
+            rules.business_id,
+            customer_phone or old.customer_phone,
+            trace.input_type if new_is_customer else old.input_type,
+        )
+        decision, _, invoice = self._decide(merged, rules, merged_trace, {"superseded_approval_id": old.approval_id})
+        if decision.action == Action.ASK_CLARIFICATION or not _needs_approval(decision):
+            return False  # keep the pending approval rather than drop the request with nothing to replace it
+        if not self.store.resolve_approval(old.approval_id, ApprovalStatus.REJECTED, "system"):
+            return False  # the owner answered it meanwhile; the claim guards money if both get approved
+
+        new_id = self._create_approval(rules, decision, merged, invoice, merged_trace.customer_id, merged_trace)
+        ids = {"superseded_approval_id": old.approval_id, "approval_id": new_id}
+        superseded = replace(merged_trace, extracted_fields=merged_trace.extracted_fields | ids)
+        self._log(superseded, "approval_superseded", ApprovalStatus.REJECTED, approver="system")
+        why = (
+            f"customer said {_inr(customer)}, bank statement shows {_inr(bank)}"
+            if customer is not None and bank is not None and _money(customer) != _money(bank)
+            else f"new amount {_inr(merged.amount)}" + (f", bank statement shows {_inr(bank)}" if bank else "")
+        )
+        self.messenger.send_text(
+            rules.owner_phone,
+            f"Approval {old.approval_id} was replaced by {new_id} for UPI ref {payment.upi_ref}: {why}.",
+        )
+        return True
+
+    def _pending_for_ref(self, business_id: str, payment_ref: str | None) -> ApprovalRecord | None:
+        if not payment_ref:
+            return None
+        return next((a for a in self.store.pending_approvals(business_id) if a.payment_ref == payment_ref), None)
+
+    def _within_bank_credit(self, approval: ApprovalRecord, trace: _Trace, approver: str) -> bool:
+        """Never apply more than the bank credited for this ref, whatever the decision says."""
+        if not approval.payment_ref:
+            return True
+        credit = self.store.find_statement_credit(approval.business_id, approval.payment_ref)
+        amount = approval.decision.amount
+        if credit is None or credit.amount is None or _money(amount) <= _money(credit.amount):
+            return True
+        numbers = {"applied": False, "decision_amount": amount, "bank_credit_amount": credit.amount}
+        refused = replace(trace, extracted_fields=trace.extracted_fields | numbers)
+        self._log(refused, "amount_exceeds_bank_credit", ApprovalStatus.APPROVED, approver=approver)
+        self.messenger.send_text(
+            self._rules(approval.business_id).owner_phone,
+            f"Not applied: {approval.approval_id} is for {_inr(amount)} but the bank credit for UPI ref "
+            f"{approval.payment_ref} is {_inr(credit.amount)}, so no payment was recorded.",
+        )
+        return False
+
+    def _claim(self, approval: ApprovalRecord, trace: _Trace, approver: str) -> bool:
+        """Bind the bank credit to this APPROVED approval before money moves. A credit applied elsewhere is refused."""
+        if not approval.payment_ref:
+            return True
+        if self.store.claim_payment_ref(approval.business_id, approval.payment_ref, approval.approval_id):
+            return True
+        # The approval stays APPROVED (the owner did approve), but no money moved; the log says so.
+        refused = replace(trace, extracted_fields=trace.extracted_fields | {"applied": False})
+        self._log(refused, "payment_ref_already_applied", ApprovalStatus.APPROVED, approver=approver)
+        self.messenger.send_text(
+            self._rules(approval.business_id).owner_phone,
+            f"Not applied: UPI ref {approval.payment_ref} is already applied to another approval, "
+            f"so {approval.approval_id} recorded no payment.",
+        )
+        return False
 
     def _rules(self, business_id: str) -> BusinessRules:
         rules = self.store.get_rules(business_id)
@@ -256,6 +381,31 @@ class Pipeline:
 
 def _needs_approval(decision: Decision) -> bool:
     return decision.requires_approval or decision.action in MONEY_ACTIONS
+
+
+def _evidence(payment: ExtractedPayment, input_type: InputType) -> tuple[float | None, float | None]:
+    """(customer amount, bank amount). A statement row's own amount is the bank amount."""
+    if input_type == InputType.STATEMENT_ROW:
+        return None, payment.amount
+    return payment.amount, payment.statement_amount
+
+
+def _money(amount: float | None) -> float | None:
+    return round(amount, 2) if amount is not None else None
+
+
+def _inr(amount: float | None) -> str:
+    """Indian grouping, paise only when not whole: 150000 -> ₹1,50,000, 1234.5 -> ₹1,234.50."""
+    if amount is None:
+        return "no amount"
+    rupees, paise = divmod(round(abs(amount) * 100), 100)
+    head, tail = str(rupees)[:-3], str(rupees)[-3:]
+    groups = []
+    while head:
+        groups.insert(0, head[-2:])
+        head = head[:-2]
+    sign = "-" if amount < 0 else ""
+    return f"{sign}₹{','.join([*groups, tail])}" + (f".{paise:02d}" if paise else "")
 
 
 def _untoned(decision: Decision) -> Decision:
