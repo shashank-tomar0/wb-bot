@@ -6,7 +6,7 @@ import pytest
 
 from app import ports
 from app.domain import Action, Decision, ExtractedPayment, Invoice, InvoiceStatus, Language, Tone
-from app.replies import TEMPLATES, TONE_LINE, Replies, format_inr
+from app.replies import GREETING, TEMPLATES, TONE_LINE, Replies, format_inr
 
 DEVANAGARI = re.compile(r"[\u0900-\u097F]")
 REPLIES = Replies()
@@ -198,11 +198,49 @@ def test_confirmation_without_an_invoice_is_refused(action):
 @pytest.mark.parametrize("language", list(Language))
 def test_pending_acknowledgement_says_checking_and_never_closed(language):
     text = REPLIES.pending_acknowledgement(language, invoice())
-    assert text == REPLIES.customer_reply(decision(Action.ACKNOWLEDGE), language, invoice())
     assert "Sharma Traders" in text
     assert not [w for w in CLOSING_WORDS[language] if w in text.lower()]
     checking = {Language.ENGLISH: "checking", Language.HINDI: "जाँच", Language.HINGLISH: "check"}
     assert checking[language] in text
+
+
+# ACKNOWLEDGE goes out when nothing in the message could be matched yet: it asks for the details, it confirms nothing.
+RECEIVED_WORDS = {
+    Language.ENGLISH: ["received", "got your payment", "paid"],
+    Language.HINDI: ["मिल गया", "मिल गई", "प्राप्त", "जमा हो"],
+    Language.HINGLISH: ["mil gaya", "mil gayi", "receive", "jama ho"],
+}
+ASKS_FOR_DETAILS = {
+    Language.ENGLISH: ["amount", "invoice number", "UPI reference"],
+    Language.HINDI: ["रकम", "बिल नंबर", "UPI"],
+    Language.HINGLISH: ["amount", "bill number", "UPI reference"],
+}
+
+
+@pytest.mark.parametrize("language", list(Language))
+@pytest.mark.parametrize("inv", [None, invoice()], ids=["anonymous", "named"])
+def test_acknowledge_greets_and_asks_for_payment_details(language, inv):
+    d = decision(Action.ACKNOWLEDGE, amount=None, invoice_id=None, requires_approval=False)
+    text = REPLIES.customer_reply(d, language, inv)
+    assert text.startswith(GREETING[language][1].rstrip(","))
+    assert [w for w in ASKS_FOR_DETAILS[language] if w not in text] == []
+    assert "?" in text or "कृपया" in text or "kripya" in text.lower()
+
+
+@pytest.mark.parametrize("language", list(Language))
+@pytest.mark.parametrize("amount", [None, 150000])
+def test_acknowledge_never_says_a_payment_was_received(language, amount):
+    d = decision(Action.ACKNOWLEDGE, amount=amount, requires_approval=False)
+    text = REPLIES.customer_reply(d, language, invoice()).lower()
+    assert [w for w in RECEIVED_WORDS[language] if w.lower() in text] == []
+    assert "₹" not in text
+    assert not [w for w in CLOSING_WORDS[language] if w in text]
+
+
+@pytest.mark.parametrize("language", list(Language))
+def test_acknowledge_differs_from_the_pending_checking_reply(language):
+    d = decision(Action.ACKNOWLEDGE, amount=None, invoice_id=None, requires_approval=False)
+    assert REPLIES.customer_reply(d, language, invoice()) != REPLIES.pending_acknowledgement(language, invoice())
 
 
 def test_owner_prompt_is_english_and_states_every_field():
