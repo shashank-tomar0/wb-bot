@@ -21,6 +21,7 @@ from app.domain import (
     MatchResult,
     PendingApproval,
 )
+from app.phones import normalise_phone
 from app.ports import DecisionEngine, InvoiceMatcher, Messenger, PaymentExtractor, ReplyWriter, Store, Transcriber
 
 MONEY_ACTIONS = {Action.MARK_PAID, Action.MARK_PARTIAL}
@@ -93,7 +94,7 @@ class Pipeline:
         decision, match, invoice = self._decide(payment, rules, trace, statement_fields)
         if decision.action == Action.ASK_CLARIFICATION:
             # The rule engine may carry its guess in decision.invoice_id; never act on it here.
-            candidates = [c.invoice_id for c in match.candidates]
+            candidates = self._senders_candidates(msg, match)
             body = self.replies.customer_reply(_untoned(decision), payment.language, None, candidates=candidates)
             status = ApprovalStatus.NOT_REQUIRED
         elif _needs_approval(decision):
@@ -196,11 +197,15 @@ class Pipeline:
     def _decide(
         self, payment: ExtractedPayment, rules: BusinessRules, trace: _Trace, extra_fields: dict | None = None
     ) -> tuple[Decision, MatchResult, Invoice | None]:
+        open_invoices = self.store.open_invoices(rules.business_id)
+        if trace.customer_id is not None:
+            open_invoices, invoice_filter = _senders_invoices(open_invoices, trace.customer_id)
+            extra_fields = (extra_fields or {}) | {"invoice_filter": invoice_filter}
         trace.input_language = payment.language
         trace.extracted_fields = payment.model_dump(mode="json") | (extra_fields or {})
         self._log(trace, "extract")
 
-        match = self.matcher.match(payment, self.store.open_invoices(rules.business_id), rules)
+        match = self.matcher.match(payment, open_invoices, rules)
         if match.best:
             trace.match_candidate, trace.match_confidence = match.best.invoice_id, match.best.score
         self._log(trace, "match")
@@ -314,6 +319,14 @@ class Pipeline:
         )
         return True
 
+    def _senders_candidates(self, msg: InboundMessage, match: MatchResult) -> list[str]:
+        """Only the sender's own invoices are named to them; anyone else's stay private."""
+        sender = _phone(msg.sender_phone)
+        if sender is None:
+            return []
+        invoices = (self.store.get_invoice(msg.business_id, c.invoice_id) for c in match.candidates)
+        return [i.invoice_id for i in invoices if i is not None and i.customer_phone == sender]
+
     def _pending_for_ref(self, business_id: str, payment_ref: str | None) -> ApprovalRecord | None:
         if not payment_ref:
             return None
@@ -377,6 +390,24 @@ class Pipeline:
                 step=step,
             )
         )
+
+
+def _phone(raw: str) -> str | None:
+    try:
+        return normalise_phone(raw)
+    except ValueError:
+        return None
+
+
+def _senders_invoices(open_invoices: list[Invoice], sender_phone: str) -> tuple[list[Invoice], str]:
+    """Narrow matching to the sender's open invoices when their phone identifies exactly one customer."""
+    phone = _phone(sender_phone)
+    theirs = [i for i in open_invoices if phone and i.customer_phone == phone]
+    if not theirs:
+        return open_invoices, "sender_unknown"
+    if len({i.customer_name for i in theirs}) > 1:
+        return open_invoices, "sender_several_customers"
+    return theirs, "sender_customer"
 
 
 def _needs_approval(decision: Decision) -> bool:

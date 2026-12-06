@@ -705,7 +705,8 @@ def test_case4_ambiguous_payer_asks_customer_and_does_not_guess():
 
     w.customer_says("Rajesh ne 8000 bheja")
 
-    assert w.texts_to(CUSTOMER) == ["[hi] ask_clarification INV-2234,INV-2235"]
+    # INV-2235 is not the sender's invoice, so it is never named to them.
+    assert w.texts_to(CUSTOMER) == ["[hi] ask_clarification INV-2234"]
     assert w.approval_requests() == []
     assert w.store.pending_approvals(BIZ) == []
     assert_untouched(w)
@@ -907,7 +908,7 @@ def test_clarification_never_acts_on_guessed_invoice_id():
     assert_untouched(w)
     [(_, invoice, candidates)] = replies.calls
     assert invoice is None
-    assert candidates == ["INV-2234", "INV-2235"]
+    assert candidates == ["INV-2234"]
 
 
 def test_paid_confirmation_carries_no_reminder_tone():
@@ -1031,3 +1032,157 @@ def test_unknown_business_is_an_error():
                 business_id="nope", sender_phone=CUSTOMER, input_type=InputType.TEXT, text="hi", received_at=T0
             )
         )
+
+
+UNKNOWN_SENDER = "+919877700001"
+
+
+class RecordingMatcher(FakeMatcher):
+    def __init__(self, scores: dict[str, float], confident: bool):
+        super().__init__(scores, confident)
+        self.seen: list[list[str]] = []
+
+    def match(self, payment, open_invoices, rules) -> MatchResult:
+        self.seen.append([i.invoice_id for i in open_invoices])
+        return super().match(payment, open_invoices, rules)
+
+
+def add_invoice(w: World, invoice_id: str, name: str, phone: str | None, amount: float = 20000) -> None:
+    w.store.upsert_invoices(
+        BIZ,
+        [
+            Invoice(
+                invoice_id=invoice_id,
+                customer_name=name,
+                customer_phone=phone,
+                amount_due=amount,
+                due_date=date(2026, 11, 14),
+                credit_term_days=30,
+            )
+        ],
+    )
+
+
+def ambiguous_world(scores: dict[str, float]) -> tuple[World, RecordingMatcher]:
+    w = World(ASK, scores=scores, confident=False)
+    w.pipeline.matcher = matcher = RecordingMatcher(scores, confident=False)
+    return w, matcher
+
+
+def logged_filter(w: World) -> str | None:
+    return next(r for r in w.store.logs(BIZ) if r.step == "match").extracted_fields.get("invoice_filter")
+
+
+def test_case4_unknown_sender_is_asked_for_the_invoice_number_without_any_ids():
+    w, matcher = ambiguous_world({"INV-2234": 0.52, "INV-2235": 0.5})
+
+    w.customer_says("Rajesh ne 8000 bheja", sender=UNKNOWN_SENDER)
+
+    assert w.texts_to(UNKNOWN_SENDER) == ["[hi] ask_clarification"]
+    assert matcher.seen == [["INV-2234", "INV-2235"]]
+    assert logged_filter(w) == "sender_unknown"
+    assert w.store.pending_approvals(BIZ) == []
+
+
+def test_case4_sender_on_file_for_both_candidates_is_offered_both():
+    w, matcher = ambiguous_world({"INV-2234": 0.52, "INV-2236": 0.5})
+    add_invoice(w, "INV-2236", "Rajesh Trading Co", CUSTOMER)
+
+    w.customer_says("Rajesh ne 8000 bheja")
+
+    assert w.texts_to(CUSTOMER) == ["[hi] ask_clarification INV-2234,INV-2236"]
+    # Two customer names share the phone, so the phone does not pick one customer.
+    assert matcher.seen == [["INV-2234", "INV-2235", "INV-2236"]]
+    assert logged_filter(w) == "sender_several_customers"
+
+
+def test_clarification_names_no_invoice_when_no_candidate_is_the_senders():
+    w, _ = ambiguous_world({"INV-2234": 0.52, "INV-2235": 0.5})
+    add_invoice(w, "INV-2240", "Gupta Kirana Store", OTHER_CUSTOMER)
+
+    w.customer_says("Rajesh ne 8000 bheja", sender=OTHER_CUSTOMER)
+
+    assert w.texts_to(OTHER_CUSTOMER) == ["[hi] ask_clarification"]
+
+
+def test_whatsapp_prefixed_sender_is_compared_by_normalised_phone():
+    w, matcher = ambiguous_world({"INV-2234": 0.52, "INV-2235": 0.5})
+    sender = "whatsapp:+91 98111-11111"
+
+    w.customer_says("Rajesh ne 8000 bheja", sender=sender)
+
+    assert w.texts_to(sender) == ["[hi] ask_clarification INV-2234"]
+    assert matcher.seen == [["INV-2234"]]
+
+
+def test_invalid_sender_phone_is_treated_as_unknown():
+    w, matcher = ambiguous_world({"INV-2234": 0.52, "INV-2235": 0.5})
+
+    w.customer_says("Rajesh ne 8000 bheja", sender="not-a-phone")
+
+    assert w.texts_to("not-a-phone") == ["[hi] ask_clarification"]
+    assert matcher.seen == [["INV-2234", "INV-2235"]]
+    assert logged_filter(w) == "sender_unknown"
+
+
+def test_sender_matching_one_customer_restricts_matching_to_their_open_invoices():
+    w, matcher = ambiguous_world({"INV-2234": 0.52, "INV-2237": 0.5})
+    add_invoice(w, "INV-2237", "Rajesh Traders", CUSTOMER)
+
+    w.customer_says("Rajesh ne 8000 bheja")
+
+    assert matcher.seen == [["INV-2234", "INV-2237"]]
+    assert logged_filter(w) == "sender_customer"
+    assert w.texts_to(CUSTOMER) == ["[hi] ask_clarification INV-2234,INV-2237"]
+
+
+def test_statement_rows_match_against_all_open_invoices():
+    w, matcher = ambiguous_world({"INV-2234": 0.93})
+    w.pipeline.matcher.confident = True
+    w.pipeline.decider = FakeDecisionEngine(MARK_PAID)
+
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+
+    assert matcher.seen == [["INV-2234", "INV-2235"]]
+    assert logged_filter(w) is None
+
+
+def demo_case4_reply(sender: str, second_phone: str) -> str:
+    """Spec demo case 4 with the real rules and templates: payer 'Sharma' fits two open invoices."""
+    w = World(
+        ASK,
+        payment=ExtractedPayment(amount=20000, payer_name="Sharma", language=Language.HINGLISH),
+        scores={"INV-2255": 0.71, "INV-2256": 0.69},
+        confident=False,
+    )
+    add_invoice(w, "INV-2255", "Sharma Traders", "+919844444444")
+    add_invoice(w, "INV-2256", "Sharma Trading Co", second_phone)
+    w.pipeline.decider = RuleEngine()
+    w.pipeline.replies = Replies()
+
+    w.customer_says("Sharma ji ki taraf se 20000 bhej diya hai", sender=sender)
+
+    decide = next(r for r in w.store.logs(BIZ) if r.step == "decide")
+    assert decide.rule_applied == "low_confidence_ask"
+    assert w.approval_requests() == []
+    [reply] = w.texts_to(sender)
+    return reply
+
+
+def test_demo_case4_sender_on_file_for_both_invoices_is_asked_which_one():
+    reply = demo_case4_reply("+919844444444", second_phone="+919844444444")
+
+    assert reply == (
+        "Namaste, ₹20,000 ka payment mil gaya hai, dhanyavaad. "
+        "Aapke naam par ek se zyada bill open hain (INV-2255, INV-2256). Kripya bataiye yeh payment kis bill ka hai?"
+    )
+
+
+def test_demo_case4_unknown_sender_is_asked_for_the_bill_number_without_ids():
+    reply = demo_case4_reply(UNKNOWN_SENDER, second_phone="+919844444455")
+
+    assert reply == (
+        "Namaste, ₹20,000 ka payment mil gaya hai, dhanyavaad. "
+        "Kripya bill number bata dijiye, taaki hum sahi bill mein entry kar sakein."
+    )
+    assert "INV-" not in reply
