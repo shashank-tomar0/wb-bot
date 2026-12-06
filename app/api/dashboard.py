@@ -42,6 +42,8 @@ NOTICES = {
     "payment_ref_already_applied": "Not applied: the UPI ref of {id} is already applied to another approval.",
     "owner_reply_refused": "Refused: {id} was not answered by the owner's number.",
     "no_record": "Nothing happened for {id}.",
+    "customer_notify_failed": "{id}: Payment recorded; the customer could not be notified.",
+    "error": "Something went wrong with {id}; check the audit log before trying again.",
 }
 
 
@@ -114,13 +116,20 @@ def admin_router(pipeline: Pipeline, *, admin_token: str, business_id: str, secu
         if "text/html" not in request.headers.get("accept", ""):
             return [a.model_dump(mode="json") for a in pending]
         rules = store.get_rules(business_id)
-        inbox = store.outbound(business_id, rules.owner_phone) if rules else []
+        inbox = [m for m in store.outbound(business_id, rules.owner_phone) if _still_asking(m)] if rules else []
         notice = None
         known = store.get_approval(approval) if approval else None
         if result in NOTICES and known is not None and known.business_id == business_id:
             notice = NOTICES[result].format(id=known.approval_id)
         invoices = {a.approval_id: _invoice(a) for a in pending}
         return HTMLResponse(_approvals_page(pending, invoices, inbox, notice))
+
+    def _still_asking(message: dict) -> bool:
+        """Approval prompts for answered or timed-out approvals are hidden; prompts for unknown ids stay visible."""
+        if message.get("kind") != "approval" or not message.get("approval_id"):
+            return True
+        approval = store.get_approval(message["approval_id"])
+        return approval is None or approval.status == ApprovalStatus.PENDING
 
     def _invoice(approval: ApprovalRecord) -> Invoice | None:
         invoice_id = approval.decision.invoice_id
@@ -136,10 +145,61 @@ def admin_router(pipeline: Pipeline, *, admin_token: str, business_id: str, secu
         if rules is None:
             raise HTTPException(status_code=409, detail="business is not onboarded")
         before = len(store.logs(business_id))
-        pipeline.handle_owner_reply(rules.owner_phone, approval_id, status)
-        result = _outcome(store.logs(business_id)[before:], rules.owner_phone)
+        try:
+            pipeline.handle_owner_reply(rules.owner_phone, approval_id, status)
+            result = _outcome(store.logs(business_id)[before:], rules.owner_phone)
+        except Exception as exc:
+            result = failed(approval, rules.owner_phone, exc)
         query = urlencode({"approval": approval_id, "result": result})
         return RedirectResponse(f"/approvals?{query}", status_code=303)
+
+    def failed(approval: ApprovalRecord, owner: str, exc: Exception) -> str:
+        """Log a handle_owner_reply failure the way the webhook does and return the NOTICES key; never a 500."""
+        error = f"{type(exc).__name__}: {exc}"
+        after = store.get_approval(approval.approval_id)
+        was_pending = approval.status == ApprovalStatus.PENDING
+        if was_pending and after and after.status == ApprovalStatus.APPROVED and approval.customer_phone:
+            logger.exception("customer confirmation after approval failed")
+            store.append_log(
+                LogRecord(
+                    timestamp=pipeline.clock(),
+                    business_id=business_id,
+                    customer_id=approval.customer_phone,
+                    input_type=approval.input_type,
+                    input_language=approval.language,
+                    extracted_fields={**approval.extracted_fields, "error": error},
+                    match_candidate=approval.decision.invoice_id,
+                    match_confidence=approval.match_confidence,
+                    rule_applied=approval.decision.rule_applied,
+                    rule_reason=approval.decision.reason,
+                    decision=approval.decision.action,
+                    approval_status=ApprovalStatus.APPROVED,
+                    approver=owner,
+                    final_message_sent=None,
+                    step="customer_notify_failed",
+                )
+            )
+            return "customer_notify_failed"
+        logger.exception("dashboard approval failed")
+        store.append_log(
+            LogRecord(
+                timestamp=pipeline.clock(),
+                business_id=business_id,
+                customer_id=approval.customer_phone,
+                input_type=approval.input_type,
+                input_language=approval.language,
+                extracted_fields={"error": error, "approval_id": approval.approval_id},
+                match_candidate=None,
+                match_confidence=None,
+                rule_applied=None,
+                decision=None,
+                approval_status=after.status if after else approval.status,
+                approver=owner,
+                final_message_sent=None,
+                step="error",
+            )
+        )
+        return "error"
 
     return router
 
