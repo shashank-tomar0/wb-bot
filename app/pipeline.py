@@ -95,7 +95,13 @@ class Pipeline:
             self._log(trace, "transcribe")
 
         payment, statement_fields = self._verify_against_statement(msg.business_id, self.extractor.extract(text))
+        if not _has_payment_details(payment):
+            self._acknowledge_non_payment(msg, payment, trace)
+            return
         decision, match, invoice = self._decide(payment, rules, trace, statement_fields)
+        # The reply greets by name only the customer the sender is on file as; an invoice named by its exact ref
+        # may belong to someone else.
+        invoice_to_greet = invoice if invoice and invoice.customer_phone == _phone(msg.sender_phone) else None
         if decision.action == Action.ASK_CLARIFICATION:
             # The rule engine may carry its guess in decision.invoice_id; never act on it here.
             candidates = self._senders_candidates(msg, match)
@@ -103,13 +109,32 @@ class Pipeline:
             status = ApprovalStatus.NOT_REQUIRED
         elif _needs_approval(decision):
             self._request_approval(rules, decision, payment, invoice, msg.sender_phone, trace)
-            body = self.replies.pending_acknowledgement(payment.language, invoice)
+            body = self.replies.pending_acknowledgement(payment.language, invoice_to_greet)
             status = ApprovalStatus.PENDING
         else:
-            body = self.replies.customer_reply(_untoned(decision), payment.language, invoice)
+            body = self.replies.customer_reply(_untoned(decision), payment.language, invoice_to_greet)
             status = ApprovalStatus.NOT_REQUIRED
         self.messenger.send_text(msg.sender_phone, body)
         self._log(trace, "customer_reply", status, message=body)
+
+    def _acknowledge_non_payment(self, msg: InboundMessage, payment: ExtractedPayment, trace: _Trace) -> None:
+        """A greeting or question carries nothing to match: no SIE call, no rule engine, just an acknowledgement."""
+        decision = Decision(
+            action=Action.ACKNOWLEDGE,
+            invoice_id=None,
+            amount=None,
+            requires_approval=False,
+            rule_applied="no_payment_details",
+            reason="No amount, invoice ref, UPI ref or payer name in the message.",
+        )
+        trace.input_language = payment.language
+        trace.extracted_fields = payment.model_dump(mode="json")
+        self._log(trace, "extract")
+        trace.rule_applied, trace.rule_reason, trace.decision = decision.rule_applied, decision.reason, decision.action
+        self._log(trace, "decide")
+        body = self.replies.customer_reply(decision, payment.language, None)
+        self.messenger.send_text(msg.sender_phone, body)
+        self._log(trace, "customer_reply", message=body)
 
     def handle_statement(self, business_id: str, payments: list[ExtractedPayment]) -> None:
         rules = self._rules(business_id)
@@ -224,7 +249,10 @@ class Pipeline:
         self, payment: ExtractedPayment, rules: BusinessRules, trace: _Trace, extra_fields: dict | None = None
     ) -> tuple[Decision, MatchResult, Invoice | None]:
         open_invoices = self.store.open_invoices(rules.business_id)
-        if trace.customer_id is not None:
+        if trace.customer_id is not None and _invoice_by_ref(open_invoices, payment.invoice_ref):
+            # An exact open invoice id outranks who the phone is on file as; the owner approval still gates money.
+            extra_fields = (extra_fields or {}) | {"invoice_filter": "invoice_ref"}
+        elif trace.customer_id is not None:
             open_invoices, invoice_filter = _senders_invoices(open_invoices, trace.customer_id)
             extra_fields = (extra_fields or {}) | {"invoice_filter": invoice_filter}
         trace.input_language = payment.language
@@ -503,6 +531,17 @@ def _senders_invoices(open_invoices: list[Invoice], sender_phone: str) -> tuple[
     if len({i.customer_name for i in theirs}) > 1:
         return open_invoices, "sender_several_customers"
     return theirs, "sender_customer"
+
+
+def _invoice_by_ref(open_invoices: list[Invoice], invoice_ref: str | None) -> Invoice | None:
+    """The open invoice whose id is the ref, compared like SieMatcher's exact path."""
+    ref = (invoice_ref or "").strip().casefold()
+    return next((i for i in open_invoices if ref and i.invoice_id.casefold() == ref), None)
+
+
+def _has_payment_details(payment: ExtractedPayment) -> bool:
+    """Blank strings and a zero amount count as missing."""
+    return any((payment.amount, payment.invoice_ref, payment.upi_ref, payment.payer_name))
 
 
 def _needs_approval(decision: Decision) -> bool:

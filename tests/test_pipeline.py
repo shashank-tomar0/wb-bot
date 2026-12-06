@@ -1588,3 +1588,119 @@ def test_two_approvals_for_one_invoice_approved_from_two_threads_pay_it_once(tmp
     assert w.steps().count("stale_decision") == 1
     [notice] = w.texts_to(OWNER)
     assert "₹0" in notice
+
+
+# --- an exact invoice ref beats the sender filter; a message with no payment details is not a payment (WB-43) -------
+
+
+def gupta_world(payment: ExtractedPayment) -> tuple[World, RecordingMatcher]:
+    """The sender is on file for INV-2234 only; INV-2241 belongs to another customer."""
+    w = World(MARK_PAID.model_copy(update={"invoice_id": "INV-2241", "amount": 8500}), payment=payment)
+    add_invoice(w, "INV-2241", "Gupta Kirana Store", OTHER_CUSTOMER, amount=8500)
+    w.pipeline.matcher = matcher = RecordingMatcher({"INV-2241": 1.0}, confident=True)
+    return w, matcher
+
+
+@pytest.mark.parametrize("ref", ["INV-2241", " inv-2241 "])
+def test_exact_ref_to_another_customers_invoice_matches_against_all_open_invoices(ref):
+    w, matcher = gupta_world(ExtractedPayment(amount=8500, invoice_ref=ref, language=Language.HINDI))
+
+    w.customer_says("8500 bheje INV-2241 ke liye")
+
+    assert matcher.seen == [["INV-2234", "INV-2235", "INV-2241"]]
+    assert logged_filter(w) == "invoice_ref"
+    # The owner still approves before any money moves.
+    approval = w.store.get_approval(w.only_approval_id())
+    assert approval.decision.invoice_id == "INV-2241"
+    assert w.invoice("INV-2241").amount_paid == 0
+
+
+@pytest.mark.parametrize("ref", ["2241", "INV-9999", None])
+def test_ref_that_is_not_an_open_invoice_id_keeps_the_sender_filter(ref):
+    w, matcher = gupta_world(ExtractedPayment(amount=8500, invoice_ref=ref, language=Language.HINDI))
+
+    w.customer_says("8500 bheje")
+
+    assert matcher.seen == [["INV-2234"]]
+    assert logged_filter(w) == "sender_customer"
+
+
+def test_ref_to_a_paid_invoice_keeps_the_sender_filter():
+    w, matcher = gupta_world(ExtractedPayment(amount=8500, invoice_ref="INV-2241", language=Language.HINDI))
+    w.store.apply_payment(BIZ, "INV-2241", 8500)
+
+    w.customer_says("8500 bheje INV-2241 ke liye")
+
+    assert matcher.seen == [["INV-2234"]]
+    assert logged_filter(w) == "sender_customer"
+
+
+def test_reply_after_a_match_on_another_customers_invoice_does_not_name_them(tmp_path):
+    w = sqlite_world(tmp_path)
+    add_invoice(w, "INV-2241", "Gupta Kirana Store", OTHER_CUSTOMER, amount=8500)
+    w.extractor.result = ExtractedPayment(amount=8500, invoice_ref="INV-2241", language=Language.HINDI)
+
+    w.customer_says("8500 bheje INV-2241 ke liye")
+
+    approval = w.store.get_approval(w.only_approval_id())
+    assert (approval.decision.invoice_id, approval.decision.rule_applied) == ("INV-2241", "exact_match_close")
+    [reply] = w.texts_to(CUSTOMER)
+    assert "Gupta" not in reply
+    assert reply == w.pipeline.replies.pending_acknowledgement(Language.HINDI, None)
+    assert "Gupta Kirana Store" in w.approval_requests()[0]["body"]  # the owner still sees whose invoice it is
+
+
+@pytest.mark.parametrize(
+    "empty",
+    [
+        ExtractedPayment(language=Language.ENGLISH),
+        ExtractedPayment(amount=0, invoice_ref="", upi_ref="", payer_name="", language=Language.ENGLISH),
+    ],
+)
+def test_message_with_no_payment_details_is_acknowledged_without_matching(empty):
+    w = World(MARK_PAID, payment=empty)
+    w.pipeline.matcher = matcher = RecordingMatcher({"INV-2234": 0.93}, confident=True)
+    w.pipeline.decider = decider = RecordingDecider(MARK_PAID)
+    w.pipeline.replies = replies = RecordingReplies()
+
+    w.customer_says("hi")
+
+    assert matcher.seen == []
+    assert decider.payments == []
+    [(decision, invoice, candidates)] = replies.calls
+    assert (decision.action, decision.rule_applied, decision.invoice_id) == (
+        Action.ACKNOWLEDGE,
+        "no_payment_details",
+        None,
+    )
+    assert invoice is None and not candidates
+    assert w.texts_to(CUSTOMER) == ["[en] acknowledge"]
+    assert w.approval_requests() == []
+    assert w.store.pending_approvals(BIZ) == []
+    assert w.steps() == ["extract", "decide", "customer_reply"]
+    decide = next(r for r in w.store.logs(BIZ) if r.step == "decide")
+    assert (decide.rule_applied, decide.decision, decide.match_candidate) == (
+        "no_payment_details",
+        Action.ACKNOWLEDGE,
+        None,
+    )
+    assert_untouched(w)
+
+
+@pytest.mark.parametrize(
+    "payment",
+    [
+        ExtractedPayment(amount=500),
+        ExtractedPayment(invoice_ref="INV-2234"),
+        ExtractedPayment(upi_ref="412345678901"),
+        ExtractedPayment(payer_name="Rajesh"),
+    ],
+)
+def test_any_one_payment_detail_makes_the_message_a_payment(payment):
+    w = World(MARK_PAID, payment=payment)
+    w.pipeline.matcher = matcher = RecordingMatcher({"INV-2234": 0.93}, confident=True)
+
+    w.customer_says("paid")
+
+    assert len(matcher.seen) == 1
+    assert "no_payment_details" not in {r.rule_applied for r in w.store.logs(BIZ)}
