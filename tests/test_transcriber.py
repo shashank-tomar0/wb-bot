@@ -53,24 +53,53 @@ def test_wav_is_sent_unchanged_as_one_audio_item_without_params():
     assert sie.calls == [(MODEL, {"audio": {"data": audio, "format": "wav"}}, {})]
 
 
-@needs_ffmpeg
-def test_whatsapp_ogg_opus_is_sent_as_16k_mono_wav():
+@pytest.mark.parametrize(
+    ("content_type", "fmt"),
+    [
+        ("audio/ogg; codecs=opus", "ogg"),
+        ("audio/ogg", "ogg"),
+        ("Audio/OGG ; codecs=opus", "ogg"),
+        ("audio/mpeg", "mp3"),
+        ("audio/mp4", "m4a"),
+        ("audio/wav", "wav"),
+        ("audio/x-wav", "wav"),
+        ("audio/webm", "webm"),
+    ],
+)
+def test_formats_whisper_reads_are_sent_as_original_bytes(content_type, fmt):
+    # no ffmpeg involved: a missing binary must not matter
     sie = _ok()
-    SieTranscriber(sie, MODEL).transcribe(FIXTURE.read_bytes(), "audio/ogg; codecs=opus")
+    audio = b"original-bytes"
+    SieTranscriber(sie, MODEL, ffmpeg="definitely-not-an-ffmpeg-binary").transcribe(audio, content_type)
+    assert sie.calls == [(MODEL, {"audio": {"data": audio, "format": fmt}}, {})]
+
+
+def test_whatsapp_ogg_fixture_is_sent_unchanged():
+    sie = _ok()
+    audio = FIXTURE.read_bytes()
+    SieTranscriber(sie, MODEL).transcribe(audio, "audio/ogg; codecs=opus")
+    assert sie.calls == [(MODEL, {"audio": {"data": audio, "format": "ogg"}}, {})]
+
+
+def test_stereo_44k_wav_is_sent_unchanged():
+    sie = _ok()
+    audio = _wav(sample_rate=44100, channels=2, frames=4410)
+    SieTranscriber(sie, MODEL).transcribe(audio, "audio/wav")
+    assert sie.calls[0][1]["audio"] == {"data": audio, "format": "wav"}
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("content_type", ["audio/amr", "audio/3gpp"])
+def test_other_formats_are_converted_to_16k_mono_wav(content_type):
+    # an ogg file labelled with a type Whisper does not read, so ffmpeg must transcode it
+    sie = _ok()
+    SieTranscriber(sie, MODEL).transcribe(FIXTURE.read_bytes(), content_type)
     ((model, item, _),) = sie.calls
     assert model == MODEL
     assert item["audio"]["format"] == "wav"
     with wave.open(io.BytesIO(item["audio"]["data"])) as w:
         assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 1, 2)
         assert w.getnframes() / w.getframerate() > 3  # the 4.5 s clip survived conversion
-
-
-@needs_ffmpeg
-def test_stereo_44k_wav_is_resampled_to_16k_mono():
-    sie = _ok()
-    SieTranscriber(sie, MODEL).transcribe(_wav(sample_rate=44100, channels=2, frames=4410), "audio/wav")
-    with wave.open(io.BytesIO(sie.calls[0][1]["audio"]["data"])) as w:
-        assert (w.getframerate(), w.getnchannels()) == (16000, 1)
 
 
 def test_result_error_raises():
@@ -95,11 +124,18 @@ def test_empty_audio_raises_without_calling_sie():
     assert sie.calls == []
 
 
+def test_empty_audio_needing_conversion_raises_without_calling_sie():
+    sie = _ok()
+    with pytest.raises(TranscriptionError):
+        SieTranscriber(sie, MODEL).transcribe(b"", "audio/amr")
+    assert sie.calls == []
+
+
 def test_missing_ffmpeg_raises_clear_error():
     sie = _ok()
     t = SieTranscriber(sie, MODEL, ffmpeg="definitely-not-an-ffmpeg-binary")
     with pytest.raises(FfmpegNotFoundError, match="ffmpeg"):
-        t.transcribe(b"OggS-not-really", "audio/ogg")
+        t.transcribe(b"#!AMR-not-really", "audio/amr")
     assert sie.calls == []
 
 
@@ -111,7 +147,7 @@ def test_missing_ffmpeg_is_a_transcription_error():
 def test_undecodable_audio_raises():
     sie = _ok()
     with pytest.raises(TranscriptionError):
-        SieTranscriber(sie, MODEL).transcribe(b"this is not audio at all", "audio/ogg")
+        SieTranscriber(sie, MODEL).transcribe(b"this is not audio at all", "audio/amr")
     assert sie.calls == []
 
 
@@ -124,7 +160,7 @@ def test_hanging_ffmpeg_times_out(tmp_path):
     t = SieTranscriber(sie, MODEL, ffmpeg=str(hang), ffmpeg_timeout_s=0.5)
     started = time.monotonic()
     with pytest.raises(TranscriptionError):
-        t.transcribe(b"OggS", "audio/ogg")
+        t.transcribe(b"#!AMR", "audio/amr")
     assert time.monotonic() - started < 5
     assert sie.calls == []
 
