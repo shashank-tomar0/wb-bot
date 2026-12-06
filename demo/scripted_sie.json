@@ -80,6 +80,24 @@
         "INV-2256": 0.69
       }
     },
+    "4b": {
+      "extract": [
+        {
+          "text": "20000",
+          "label": "amount",
+          "score": 0.91
+        },
+        {
+          "text": "Sharma",
+          "label": "payer name",
+          "score": 0.74
+        }
+      ],
+      "score": {
+        "INV-2255": 0.71,
+        "INV-2256": 0.69
+      }
+    },
     "5": {
       "extract": [
         {

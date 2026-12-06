@@ -1,7 +1,8 @@
 # Demo
 
-`demo/run_demo.py` runs the five cases from spec section 9, plus one owner Approve, one owner Reject and a bank vs
-customer amount conflict (case 6), through the real app. It builds the FastAPI app with `create_app`, posts signed Twilio webhook requests to `/twilio/whatsapp` with
+`demo/run_demo.py` runs the five cases from spec section 9 (case 4 twice: 4 from the phone on file
+for both Sharma invoices, 4b from an unknown phone), plus one owner Approve, one owner Reject and a bank vs customer
+amount conflict (case 6), through the real app. It builds the FastAPI app with `create_app`, posts signed Twilio webhook requests to `/twilio/whatsapp` with
 FastAPI's `TestClient`, and uses the real `SqliteStore` (a temp file), `RuleEngine`, `Replies` and the SIE adapters in
 `app/sie/`. WhatsApp is not contacted. A demo messenger prints every outgoing message instead.
 
@@ -9,7 +10,7 @@ FastAPI's `TestClient`, and uses the real `SqliteStore` (a temp file), `RuleEngi
 
 | File | What it is |
 |---|---|
-| `data/invoices.csv` | 8 open invoices for small distributor customers, including Sharma Traders and Sharma Trading Co for the ambiguous case |
+| `data/invoices.csv` | 8 open invoices for small distributor customers, including Sharma Traders and Sharma Trading Co, one owner and one phone, for the ambiguous case |
 | `data/statement.csv` | HDFC-style statement export. The 22/11 credit `UPI/412345678901/MEERA GEN STR` is the bank row for case 3, the 23/11 credit `UPI/409876543210/PATEL PROV` (₹4,000) the one for case 6 |
 | `data/rules.json` | The business rules posted to `/onboarding/rules` |
 | `scripted_sie.json` | Offline mode only: hand-written stand-ins for SIE responses. No model produced these |
@@ -48,7 +49,7 @@ echo 'SIE_API_KEY=...' >> .env    # from console.superlinked.com
 uv run python demo/run_demo.py --live
 ```
 
-The statement upload and the same six cases go to SIE Serverless with the models named in `app/config.py`. Case 2 sends
+The statement upload and the same seven cases go to SIE Serverless with the models named in `app/config.py`. Case 2 sends
 `tests/fixtures/hinglish_payment.ogg` to the speech-to-text model, so its transcript, and with it the extracted amount
 and match, depends on what the model hears. WhatsApp messages are still printed, not sent. Real models can score
 differently from the script, so a live run can exit 1 with `DIFF` lines that show what changed.
