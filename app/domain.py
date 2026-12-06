@@ -78,6 +78,7 @@ class ExtractedPayment(BaseModel):
     upi_ref: str | None = None
     payer_name: str | None = None
     paid_on: date | None = None
+    statement_amount: float | None = None  # bank-verified credit for upi_ref, if a statement row was found
     language: Language = Language.ENGLISH
     raw_text: str = ""
     entities: list[dict] = Field(default_factory=list)  # raw SIE output, kept for the audit log
@@ -157,6 +158,7 @@ class PendingApproval(BaseModel):
     extracted_fields: dict
     match_confidence: float | None
     requested_at: datetime
+    payment_ref: str | None = None  # UPI RRN / UTR; one bank credit can be applied to at most one approval
 
 
 class ApprovalRecord(PendingApproval):
