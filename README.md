@@ -118,8 +118,9 @@ Twilio sandbox and tunnel steps are in `demo/README.md`. Tests: `uv run pytest -
 
 ## Demo
 
-`demo/run_demo.py` uploads the bank statement through `POST /statements`, then drives the five spec section 9 cases,
-the owner Approve and Reject paths and a bank vs customer amount conflict (case 6) through the real app.
+`demo/run_demo.py` uploads the bank statement through `POST /statements`, then drives the five spec section 9 cases
+(case 4 also as 4b, from an unknown sender), the owner Approve and Reject paths and a bank vs customer amount
+conflict (case 6) through the real app.
 See `demo/README.md` for both modes and the WhatsApp sandbox setup.
 
 ```sh
@@ -135,6 +136,7 @@ Offline run (SIE responses scripted in `demo/scripted_sie.json`, no model ran):
 | 2    | voice   | hinglish | INV-2241 | 0.91 | exact_match_close         | approve | approved | INV-2241 paid                | hinglish | extract(audio) extract(text) encode x2 score | OK     |
 | 3    | upi_ref | en       | INV-2250 | 0.88 | exact_match_close         | approve | approved | INV-2250 paid                | en       | extract(text) encode x2 score                | OK     |
 | 4    | text    | hinglish | (asks)   | 0.71 | low_confidence_ask        |         | none     | INV-2255 open, INV-2256 open | hinglish | extract(text) encode x2 score                | OK     |
+| 4b   | text    | hinglish | (asks)   | 0.71 | low_confidence_ask        |         | none     | INV-2255 open, INV-2256 open | hinglish | extract(text) encode x2 score                | OK     |
 | 5    | text    | en       | INV-2262 | 1.00 | partial_payment_hold      | reject  | rejected | INV-2262 open                | en       | extract(text)                                | OK     |
 | 6    | text    | en       | INV-2270 | 1.00 | statement_amount_conflict |         | pending  | INV-2270 open                | en       | extract(text)                                | OK     |
 
@@ -143,8 +145,10 @@ come from the bank statement row, and the match is to "Meera General Stores". Th
 approval for that credit, so the customer's message logs `duplicate_payment_ref` instead of opening a second one. The
 owner approves the statement-row approval, and the run counts one approval and one payment for the ref (printed per
 case and in `demo/out/log.json`). Case 4 asks: "Sharma ji" fits Sharma Traders and Sharma Trading Co, both for
-₹20,000. Case 5 holds back: a ₹5,000 part payment on an ₹18,000 invoice goes
-to the owner, who rejects it, and the invoice stays open. Case 6 is the amount conflict: Patel Provisions says ₹3,500
+₹20,000, and one owner runs both shops from the same phone, so the reply lists both invoice ids. Case 4b sends the
+same message from a phone that is on file for no invoice: the reply asks for the invoice number and names no invoice.
+Case 5 holds back: a ₹5,000 part payment on an ₹18,000 invoice goes to the owner, who rejects it, and the invoice
+stays open. Case 6 is the amount conflict: Patel Provisions says ₹3,500
 but the bank row for its UPI ref shows ₹4,000. The statement-row approval is superseded by a `statement_amount_conflict`
 approval whose prompt shows both amounts, and it stays pending.
 
@@ -179,12 +183,14 @@ owner approves on WhatsApp. Each step is in a JSON audit log.
   framework, or Razorpay or Cashfree payment webhooks.
 - Rules come from a structured form, not free text. This is deliberate: misreading a rule here would change who gets
   paid.
-- The "which invoice?" reply lists every shortlisted invoice id (up to 5), which can include other customers'
-  invoices.
+- Fixed by WB-24: the "which invoice?" reply used to list every shortlisted invoice id, including other customers'.
+  `Pipeline._senders_candidates` now names only shortlisted invoices whose customer phone is the sender's, and asks
+  for the invoice number when there are none (demo cases 4 and 4b).
 - When a customer's message joins a pending statement-row approval (`duplicate_payment_ref`, demo case 3), the
   approval has no customer phone, so after Approve the customer gets only the earlier "we are checking" reply and no
   paid confirmation.
-- Matching ignores the sender's phone number, even when an invoice has the customer's phone on file.
+- Matching narrows to the sender's open invoices only when their phone is on file for exactly one customer name
+  (`_senders_invoices`). A phone on file for several names, or for none, is matched against all open invoices.
 - Approval timeouts are checked when the owner replies and when `/logs` or `/approvals` is loaded, not on a timer.
 - The offline demo shows the app's behaviour given scripted SIE answers. How the real models score these cases is
   only shown by a live run.

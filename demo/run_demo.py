@@ -1,4 +1,4 @@
-"""Run the five spec section 9 cases, an owner Approve and Reject, and a bank vs customer amount conflict.
+"""Run the five spec section 9 cases (4 also as 4b), owner Approve and Reject, and a bank vs customer amount conflict.
 
     uv run python demo/run_demo.py --offline   # scripted SIE responses, no keys needed
     uv run python demo/run_demo.py --live      # real SIE (needs SIE_API_KEY in .env or the environment)
@@ -128,7 +128,24 @@ CASES = [
     ),
     Case(
         id="4",
-        title="Asks: payer 'Sharma' fits Sharma Traders and Sharma Trading Co",
+        title="Asks: one owner runs Sharma Traders and Sharma Trading Co, the reply names only their two invoices",
+        input_format="text",
+        sender="+919844444444",
+        form={"Body": "Sharma ji ki taraf se 20000 bhej diya hai"},
+        owner_action=None,
+        expected={
+            "invoice": None,
+            "rule": "low_confidence_ask",
+            "approval": "none",
+            "invoices_after": {"INV-2255": "open", "INV-2256": "open"},
+            "reply_language": "hinglish",
+            "invoice_filter": "sender_several_customers",
+            "ids_named": ["INV-2255", "INV-2256"],
+        },
+    ),
+    Case(
+        id="4b",
+        title="Asks: unknown sender says 'Sharma'; the reply asks for the invoice number and names no invoice",
         input_format="text",
         sender="+919877700001",
         form={"Body": "Sharma ji ki taraf se 20000 bhej diya hai"},
@@ -139,7 +156,8 @@ CASES = [
             "approval": "none",
             "invoices_after": {"INV-2255": "open", "INV-2256": "open"},
             "reply_language": "hinglish",
-            "asks_about": ["INV-2255", "INV-2256"],
+            "invoice_filter": "sender_unknown",
+            "ids_named": [],
         },
     ),
     Case(
@@ -312,6 +330,7 @@ class Demo:
         self.sids = 0
         self.statement_upload: dict = {}
         invoice_ids = [line.split(",", 1)[0] for line in (DATA / "invoices.csv").read_text().splitlines()[1:] if line]
+        self.invoice_ids = invoice_ids
         if live:
             from app.sie.client import make_client
 
@@ -482,9 +501,12 @@ class Demo:
         if "owner_prompt_amounts" in case.expected:
             prompt = next((m["body"] for m in sent if m["kind"] == "approval"), "")
             actual["owner_prompt_amounts"] = [a for a in case.expected["owner_prompt_amounts"] if a in prompt]
-        if "asks_about" in case.expected:
+        if "invoice_filter" in case.expected:
+            extract = next((r for r in records if r.step == "extract"), None)
+            actual["invoice_filter"] = extract.extracted_fields.get("invoice_filter") if extract else None
+        if "ids_named" in case.expected:
             last = to_customer[-1] if to_customer else ""
-            actual["asks_about"] = [i for i in case.expected["asks_about"] if i in last]
+            actual["ids_named"] = [i for i in self.invoice_ids if i in last]
         return actual
 
     def run(self) -> int:

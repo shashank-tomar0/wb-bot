@@ -42,6 +42,7 @@ TEMPLATES = {
         Action.ASK_CLARIFICATION: "{greet} we have received {payment}, thank you. "
         "You have more than one open invoice with us ({ids}). "
         "Could you please tell us which invoice this payment is for?",
+        "ask_one_candidate": "{greet} we have received {payment}, thank you. Is this payment for invoice {ids}?",
         "ask_no_candidates": "{greet} we have received {payment}, thank you. "
         "Could you please share the invoice number this payment is for, so we can update the right one?",
         Action.FLAG_MISMATCH: "{greet} we have received {payment}, thank you. "
@@ -54,6 +55,7 @@ TEMPLATES = {
         Action.MARK_PARTIAL: "{greet} बिल {inv} के लिए {payment} मिल गया है। इस बिल पर अभी {balance} बाकी है। {tone}",
         Action.ASK_CLARIFICATION: "{greet} {payment} मिल गया है, धन्यवाद। "
         "आपके नाम पर एक से ज़्यादा बिल बाकी हैं ({ids})। कृपया बताइए यह पेमेंट किस बिल का है?",
+        "ask_one_candidate": "{greet} {payment} मिल गया है, धन्यवाद। क्या यह पेमेंट बिल {ids} का है?",
         "ask_no_candidates": "{greet} {payment} मिल गया है, धन्यवाद। "
         "कृपया बिल नंबर बता दीजिए, ताकि हम सही बिल में एंट्री कर सकें।",
         Action.FLAG_MISMATCH: "{greet} {payment} मिल गया है, धन्यवाद। "
@@ -67,6 +69,7 @@ TEMPLATES = {
         "Is bill par abhi {balance} baaki hai. {tone}",
         Action.ASK_CLARIFICATION: "{greet} {payment} mil gaya hai, dhanyavaad. "
         "Aapke naam par ek se zyada bill open hain ({ids}). Kripya bataiye yeh payment kis bill ka hai?",
+        "ask_one_candidate": "{greet} {payment} mil gaya hai, dhanyavaad. Kya yeh payment bill {ids} ka hai?",
         "ask_no_candidates": "{greet} {payment} mil gaya hai, dhanyavaad. "
         "Kripya bill number bata dijiye, taaki hum sahi bill mein entry kar sakein.",
         Action.FLAG_MISMATCH: "{greet} {payment} mil gaya hai, dhanyavaad. "
@@ -119,7 +122,7 @@ class Replies:
         action = decision.action
         if action in (Action.MARK_PAID, Action.MARK_PARTIAL) and invoice is None:
             raise ValueError(f"{action} confirmation needs the invoice")
-        key = "ask_no_candidates" if action == Action.ASK_CLARIFICATION and not candidates else action
+        key = _template_key(action, candidates or [])
         with_amount, without_amount = PAYMENT[language]
         return TEMPLATES[language][key].format(
             greet=_greeting(language, invoice),
@@ -152,12 +155,18 @@ class Replies:
             lines.append(f"Bank statement: {format_inr(payment.statement_amount)} (verified)")
             if payment.amount is not None and round(payment.amount, 2) != round(payment.statement_amount, 2):
                 lines.append(f"Customer said {format_inr(payment.amount)}")
-        if decision.reminder_tone:
+        if decision.reminder_tone and decision.action not in (Action.MARK_PAID, Action.FLAG_MISMATCH):
             lines.append(f"Reminder tone: {decision.reminder_tone.value}")
         if payment.raw_text:
             lines.append(f'Customer said: "{payment.raw_text}"')
         lines.append("Reply Approve, Reject or Needs info.")
         return "\n".join(lines)
+
+
+def _template_key(action: Action, candidates: list[str]) -> Action | str:
+    if action != Action.ASK_CLARIFICATION or len(candidates) > 1:
+        return action
+    return "ask_one_candidate" if candidates else "ask_no_candidates"
 
 
 def _tone_line(language: Language, decision: Decision) -> str:
