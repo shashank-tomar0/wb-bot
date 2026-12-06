@@ -178,9 +178,10 @@ class SqliteStore:
             return cur.rowcount == 1
 
     def save_statement_credits(self, business_id: str, credits: list[ExtractedPayment]) -> None:
+        # Bank credits are evidence: the first row stored for a ref wins, so a re-upload cannot rewrite an amount.
         with self._write() as conn:
             conn.executemany(
-                "INSERT OR REPLACE INTO statement_credits (business_id, upi_ref, data) VALUES (?, ?, ?)",
+                "INSERT OR IGNORE INTO statement_credits (business_id, upi_ref, data) VALUES (?, ?, ?)",
                 [(business_id, c.upi_ref, c.model_dump_json()) for c in credits if c.upi_ref],
             )
 
