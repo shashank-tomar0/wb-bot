@@ -7,10 +7,10 @@ class Settings(BaseSettings):
 
     sie_api_key: SecretStr = SecretStr("")
     sie_base_url: str = "https://api.superlinked.com"
-    sie_extract_model: str = "urchade/gliner_multi-v2.1"
+    sie_extract_model: str = "fastino/gliner2-large-v1"
     sie_stt_model: str = "openai/whisper-large-v3-turbo"
     sie_embed_model: str = "BAAI/bge-m3"
-    sie_rerank_model: str = "BAAI/bge-reranker-v2-m3"
+    sie_rerank_model: str = "Qwen/Qwen3-Reranker-0.6B"
 
     twilio_account_sid: str = ""
     twilio_auth_token: SecretStr = SecretStr("")
