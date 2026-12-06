@@ -137,3 +137,45 @@ def test_reminder_tone_uses_custom_thresholds():
     rules = RULES.model_copy(update={"escalation_thresholds_days": [20, 7]})
     assert decide(6000.0, invoice(days_overdue=7), rules=rules).reminder_tone == Tone.FIRM
     assert decide(6000.0, invoice(days_overdue=20), rules=rules).reminder_tone == Tone.ESCALATED
+
+
+def decide_verified(amount, statement_amount, inv=None, confident=True):
+    inv = invoice() if inv is None else inv
+    payment = ExtractedPayment(amount=amount, statement_amount=statement_amount)
+    return RuleEngine().decide(payment, match(confident), inv, RULES, TODAY)
+
+
+@pytest.mark.parametrize(
+    ("amount", "statement_amount"),
+    [(10000.0, 6000.0), (6000.0, 10000.0), (10000.0, 9999.99), (12000.0, 10000.0)],
+)
+def test_statement_amount_conflict_flags_with_bank_amount(amount, statement_amount):
+    d = decide_verified(amount, statement_amount)
+    assert (d.action, d.rule_applied, d.requires_approval) == (Action.FLAG_MISMATCH, "statement_amount_conflict", True)
+    assert d.invoice_id == "INV-1"
+    assert d.amount == statement_amount
+    assert f"{amount:.2f}" in d.reason
+    assert f"{statement_amount:.2f}" in d.reason
+
+
+@pytest.mark.parametrize(
+    ("amount", "statement_amount", "action", "rule"),
+    [
+        (10000.0, 10000.0, Action.MARK_PAID, "exact_match_close"),
+        (0.1 + 0.2 + 5999.7, 6000.0, Action.MARK_PARTIAL, "partial_payment_hold"),
+        (12000.0, 12000.0, Action.FLAG_MISMATCH, "overpayment_mismatch"),
+    ],
+)
+def test_statement_amount_agreeing_to_the_paisa_is_no_conflict(amount, statement_amount, action, rule):
+    d = decide_verified(amount, statement_amount)
+    assert (d.action, d.rule_applied) == (action, rule)
+
+
+def test_low_confidence_ask_wins_over_statement_conflict():
+    d = decide_verified(10000.0, 6000.0, confident=False)
+    assert (d.action, d.rule_applied, d.invoice_id) == (Action.ASK_CLARIFICATION, "low_confidence_ask", None)
+
+
+def test_statement_conflict_keeps_reminder_tone():
+    d = decide_verified(10000.0, 6000.0, inv=invoice(days_overdue=45))
+    assert d.reminder_tone == Tone.FINAL

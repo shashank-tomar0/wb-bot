@@ -47,7 +47,15 @@ class RuleEngine:
 
         balance = invoice.balance
         paid = round(amount, 2) if amount is not None else None
-        if paid is None:
+        bank = round(payment.statement_amount, 2) if payment.statement_amount is not None else None
+        if bank is not None and paid is not None and bank != paid:
+            action, rule = Action.FLAG_MISMATCH, "statement_amount_conflict"
+            reason = (
+                f"Customer said {paid:.2f} but the bank statement shows {bank:.2f} "
+                f"for {invoice.invoice_id} (balance {balance:.2f})."
+            )
+            amount = payment.statement_amount
+        elif paid is None:
             action, rule = Action.FLAG_MISMATCH, "missing_amount_mismatch"
             reason = f"No payment amount found for {invoice.invoice_id} (balance {balance:.2f})."
         elif paid <= 0:
