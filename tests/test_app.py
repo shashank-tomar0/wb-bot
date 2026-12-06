@@ -20,7 +20,7 @@ def test_production_app_with_empty_keys_starts_and_reports_unconfigured(tmp_path
         response = client.get("/healthz")
 
     assert response.status_code == 200
-    assert response.json() == {"ok": True, "sie": False, "twilio": False}
+    assert response.json() == {"ok": True, "sie": False, "twilio": False, "whatsapp_mode": "twilio"}
 
 
 def test_healthz_reports_configured_services(tmp_path):
@@ -33,7 +33,7 @@ def test_healthz_reports_configured_services(tmp_path):
     )
 
     with TestClient(create_app(settings)) as client:
-        assert client.get("/healthz").json() == {"ok": True, "sie": True, "twilio": True}
+        assert client.get("/healthz").json() == {"ok": True, "sie": True, "twilio": True, "whatsapp_mode": "twilio"}
 
 
 def test_module_level_app_imports_with_empty_keys(tmp_path):
@@ -137,3 +137,61 @@ def test_logs_page_with_header_token_sets_no_cookie():
 
     assert page.status_code == 200
     assert "set-cookie" not in page.headers
+
+
+# --- Twilio trial mode wiring (WB-39) --------------------------------------------------------------------------------
+
+
+def test_trial_mode_wires_the_outbox_and_answers_a_customer_in_twiml():
+    from twilio.request_validator import RequestValidator
+
+    from app.domain import ExtractedPayment, Invoice
+    from tests.fakes import FakeExtractor, FakeMatcher, FakeStore, FakeTranscriber
+
+    store = FakeStore()
+    store.upsert_invoices(
+        "biz_9",
+        [
+            Invoice(
+                invoice_id="INV-1",
+                customer_name="R",
+                customer_phone="+919811111111",
+                amount_due=500,
+                due_date="2026-11-20",
+                credit_term_days=30,
+            )
+        ],
+    )
+    settings = Settings(
+        _env_file=None,
+        business_id="biz_9",
+        owner_phone="+919800000000",
+        whatsapp_mode="twilio_trial",
+        twilio_auth_token="tok",
+        public_base_url="https://bot.example.com",
+    )
+    deps = Deps(
+        store=store,  # no messenger: production wiring must pick OutboxMessenger, not Twilio REST
+        extractor=FakeExtractor(ExtractedPayment(amount=500, invoice_ref="INV-1")),
+        transcriber=FakeTranscriber(""),
+        matcher=FakeMatcher({"INV-1": 1.0}, True),
+    )
+    form = {"MessageSid": "SM1", "NumMedia": "0", "From": "whatsapp:+919811111111", "Body": "paid 500 INV-1"}
+    signature = RequestValidator("tok").compute_signature("https://bot.example.com/twilio/whatsapp", form)
+
+    with TestClient(create_app(settings, deps=deps)) as client:
+        assert client.get("/healthz").json()["whatsapp_mode"] == "twilio_trial"
+        response = client.post("/twilio/whatsapp", data=form, headers={"X-Twilio-Signature": signature})
+
+    assert response.status_code == 200
+    assert response.text.count("<Message>") == 1
+    [prompt] = store.outbound("biz_9", "+919800000000")
+    assert prompt["kind"] == "approval"
+    assert prompt["body"].endswith("Approve on the dashboard: https://bot.example.com/approvals")
+
+
+def test_unknown_whatsapp_mode_fails_at_startup_naming_the_setting():
+    settings = Settings(_env_file=None, whatsapp_mode="twilio-trial")
+
+    with pytest.raises(ValueError, match="WHATSAPP_MODE"):
+        create_app(settings, deps=Deps(store=SqliteStore(":memory:"), messenger=FakeMessenger()))

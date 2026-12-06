@@ -1,18 +1,25 @@
 """Twilio WhatsApp webhook: signature check, MessageSid dedupe (Store.mark_inbound_seen), then owner reply or customer
 message.
 
-The HTTP response is an empty TwiML document sent before any SIE work runs (a background task does that), so Twilio
-never times out and never sees a 500 to retry. Failures are written to the audit log as step "error" and the
-customer gets the "we are checking, will confirm shortly" text in their language. A confirmation that cannot reach the
-customer after the owner approved is logged as step "customer_notify_failed".
+In the default "twilio" mode the HTTP response is an empty TwiML document sent before any SIE work runs (a background
+task does that), so Twilio never times out and never sees a 500 to retry. In "twilio_trial" mode the account may only
+reply, so the message is processed before responding (in a worker thread, same error boundary) and the response is
+TwiML with one <Message> per message held in the outbox for the sender, oldest first. A duplicate MessageSid gets
+empty TwiML in both modes.
+
+Failures are written to the audit log as step "error" and the customer gets the "we are checking, will confirm
+shortly" text in their language. A confirmation that cannot reach the customer after the owner approved is logged as
+step "customer_notify_failed".
 """
 
 from __future__ import annotations
 
 import logging
 import re
+from xml.sax.saxutils import escape
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
+from starlette.concurrency import run_in_threadpool
 from twilio.request_validator import RequestValidator
 
 from app.channels.twilio_messenger import TEXT_CHOICES, parse_owner_reply
@@ -43,6 +50,7 @@ def twilio_router(pipeline: Pipeline, settings: Settings) -> APIRouter:
     store, messenger, replies, clock = pipeline.store, pipeline.messenger, pipeline.replies, pipeline.clock
     business_id = settings.business_id
     auth_token = settings.twilio_auth_token.get_secret_value()
+    reply_only = settings.whatsapp_mode == "twilio_trial"
 
     def signature_url(request: Request) -> str:
         # The tunnel rewrites Host, so the URL Twilio signed is PUBLIC_BASE_URL + path, not request.url.
@@ -62,9 +70,28 @@ def twilio_router(pipeline: Pipeline, settings: Settings) -> APIRouter:
         ):
             raise HTTPException(status_code=403, detail="invalid Twilio signature")
         sid = params.get("MessageSid") or params.get("SmsMessageSid") or ""
-        if not sid or store.mark_inbound_seen(sid):
-            background.add_task(handle, params)
-        return Response(TWIML, media_type="application/xml")
+        first_time = not sid or store.mark_inbound_seen(sid)
+        if not reply_only:
+            if first_time:
+                background.add_task(handle, params)
+            return Response(TWIML, media_type="application/xml")
+        if not first_time:
+            return Response(TWIML, media_type="application/xml")
+        # SIE calls block; a worker thread keeps the event loop serving other requests meanwhile.
+        await run_in_threadpool(handle, params)
+        return Response(await run_in_threadpool(held_replies, params), media_type="application/xml")
+
+    def held_replies(params: dict[str, str]) -> str:
+        """TwiML carrying every message held for the sender; empty TwiML if they cannot be read (they stay held)."""
+        try:
+            bodies = store.take_outbound(business_id, normalise_phone(params.get("From") or ""))
+        except Exception:
+            logger.exception("could not take the held replies")
+            return TWIML
+        if not bodies:
+            return TWIML
+        messages = "".join(f"<Message>{escape(body)}</Message>" for body in bodies)
+        return f'<?xml version="1.0" encoding="UTF-8"?><Response>{messages}</Response>'
 
     def handle(params: dict[str, str]) -> None:
         form = {k: params[k] for k in LOGGED_FIELDS if k in params}

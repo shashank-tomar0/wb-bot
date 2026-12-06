@@ -6,12 +6,16 @@ use FakeStore.
 
 from __future__ import annotations
 
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+from xml.etree import ElementTree
 
 import pytest
 from fastapi.testclient import TestClient
 from twilio.request_validator import RequestValidator
 
+from app.channels.outbox_messenger import OutboxMessenger
 from app.config import Settings
 from app.domain import ExtractedPayment, Invoice, InvoiceStatus, Language
 from app.main import Deps, create_app
@@ -640,3 +644,216 @@ def test_dashboard_works_before_any_rules_exist(path):
     response = world.client.get(path, headers={"X-Admin-Token": ADMIN})
 
     assert response.status_code == 200
+
+
+# --- Twilio trial mode: replies as TwiML (WB-39) ---------------------------------------------------------------------
+
+STRANGER = "+919822222222"
+MEDIA = "https://api.twilio.com/2010-04-01/Accounts/AC1/Messages/MM1/Media/ME1"
+
+
+class TrialWorld(World):
+    """whatsapp_mode=twilio_trial with the real OutboxMessenger; media downloads are recorded instead of fetched."""
+
+    def __init__(self, payment: ExtractedPayment | None = None, store=None, **kwargs):
+        self.downloads: list[str] = []
+        store = store or FakeStore()
+
+        def download(url: str) -> bytes:
+            self.downloads.append(url)
+            return b"audio"
+
+        outbox = OutboxMessenger(store, BIZ, download, public_base_url=BASE)
+        super().__init__(payment, store=store, messenger=outbox, whatsapp_mode="twilio_trial", **kwargs)
+
+    def held_for(self, phone: str) -> list[dict]:
+        return self.store.outbound(BIZ, phone)
+
+    def approval_ids(self) -> list[str]:
+        return [a.approval_id for a in self.store.pending_approvals(BIZ)]
+
+
+STORES = pytest.mark.parametrize("make_store", [FakeStore, lambda: SqliteStore(":memory:")], ids=["fake", "sqlite"])
+
+
+def twiml_messages(response) -> list[str]:
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/xml")
+    root = ElementTree.fromstring(response.text)
+    assert root.tag == "Response"
+    assert all(child.tag == "Message" for child in root)
+    return [child.text or "" for child in root]
+
+
+@STORES
+def test_trial_hindi_text_gets_the_hindi_ack_as_twiml_and_the_owner_prompt_stays_held(make_store):
+    world = TrialWorld(
+        store=make_store(), payment=ExtractedPayment(amount=15000, invoice_ref="INV-2234", language=Language.HINDI)
+    )
+
+    [ack] = twiml_messages(world.customer_says("मैंने 15000 भेज दिया बिल 2234"))
+
+    assert "धन्यवाद" in ack and "बंद" not in ack
+    assert world.held_for(CUSTOMER) == []  # delivered, so no longer held
+    [prompt] = world.held_for(OWNER)
+    assert prompt["kind"] == "approval" and prompt["approval_id"] == world.approval_ids()[0]
+    assert "INV-2234" in prompt["body"] and f"{BASE}/approvals" in prompt["body"]
+    assert prompt["body"] not in ack
+    assert world.invoice().status == InvoiceStatus.OPEN
+
+
+@STORES
+def test_trial_voice_note_is_downloaded_transcribed_and_acknowledged_in_the_reply(make_store):
+    transcript = "maine 15000 bhej diya invoice 2234 ke liye"
+    world = TrialWorld(
+        store=make_store(),
+        payment=ExtractedPayment(amount=15000, invoice_ref="INV-2234", language=Language.HINGLISH),
+        transcript=transcript,
+    )
+
+    [ack] = twiml_messages(world.customer_says("", NumMedia="1", MediaUrl0=MEDIA, MediaContentType0="audio/ogg"))
+
+    assert "dhanyavaad" in ack
+    assert world.downloads == [MEDIA]
+    assert world.extractor.calls == [transcript]
+    assert len(world.held_for(OWNER)) == 1
+
+
+def test_trial_unknown_sender_gets_the_same_question_as_in_default_mode():
+    payment, scores = ExtractedPayment(amount=8000, payer_name="Rajesh"), {"INV-2234": 0.55, "INV-2235": 0.52}
+    default = World(payment, scores, False, store=FakeStore())
+    default.customer_says("Rajesh here, sent 8000", sender=STRANGER)
+    [expected] = default.texts_to(STRANGER)
+    trial = TrialWorld(payment, scores=scores, confident=False)
+
+    [question] = twiml_messages(trial.customer_says("Rajesh here, sent 8000", sender=STRANGER))
+
+    assert question == expected
+    assert trial.held_for(OWNER) == [] and trial.approval_ids() == []
+
+
+@STORES
+def test_trial_confirmation_after_approval_is_delivered_with_the_customers_next_message(make_store):
+    world = TrialWorld(
+        store=make_store(), payment=ExtractedPayment(amount=15000, invoice_ref="INV-2234", language=Language.HINDI)
+    )
+    world.customer_says("मैंने 15000 भेज दिया बिल 2234")
+    [approval_id] = world.approval_ids()
+
+    owner_reply = twiml_messages(world.owner_says("Approve", payload=f"approve:{approval_id}"))
+
+    assert world.invoice().status == InvoiceStatus.PAID
+    assert all("बंद" not in m for m in owner_reply)  # the customer's confirmation never goes to the owner
+    [held] = world.held_for(CUSTOMER)
+    assert "INV-2234" in held["body"] and "बंद" in held["body"]
+
+    world.extractor.result = ExtractedPayment(language=Language.HINDI)
+    confirmation, *_ = twiml_messages(world.customer_says("धन्यवाद"))
+
+    assert confirmation == held["body"]  # oldest first
+    assert world.held_for(CUSTOMER) == []
+
+
+@STORES
+def test_trial_reply_is_xml_escaped(make_store):
+    world = TrialWorld(store=make_store(), payment=ExtractedPayment(amount=15000, invoice_ref="INV-2234"))
+    world.store.enqueue_outbound(BIZ, CUSTOMER, 'a < b & "c" > d</Message><Message>x', "text")
+
+    response = world.customer_says("paid 15000")
+
+    held, ack = twiml_messages(response)
+    assert held == 'a < b & "c" > d</Message><Message>x'
+    assert "&lt;/Message&gt;" in response.text
+
+
+@STORES
+def test_trial_duplicate_message_sid_returns_empty_twiml_and_keeps_held_messages(make_store):
+    world = TrialWorld(store=make_store(), payment=ExtractedPayment(amount=15000, invoice_ref="INV-2234"))
+    form = {"From": f"whatsapp:{CUSTOMER}", "Body": "paid 15000"}
+    assert len(twiml_messages(world.post_twilio(form, sid="SMdup"))) == 1
+    world.store.enqueue_outbound(BIZ, CUSTOMER, "later confirmation", "text")
+
+    assert twiml_messages(world.post_twilio(form, sid="SMdup")) == []
+
+    assert [m["body"] for m in world.held_for(CUSTOMER)] == ["later confirmation"]
+    assert len(world.approval_ids()) == 1
+
+
+def test_trial_bad_signature_is_403_and_nothing_runs():
+    world = TrialWorld()
+
+    response = world.post_twilio({"From": f"whatsapp:{CUSTOMER}", "Body": "paid 15000"}, signature="bm90")
+
+    assert response.status_code == 403
+    assert world.store.outbox == [] and world.logs() == []
+
+
+def test_trial_sie_failure_returns_the_polite_fallback_and_logs_the_error():
+    world = TrialWorld(extractor=BrokenExtractor())
+
+    [reply] = twiml_messages(world.customer_says("मैंने 15000 भेज दिया"))
+
+    assert "जल्द" in reply
+    [error] = [r for r in world.logs() if r["step"] == "error"]
+    assert error["final_message_sent"] == reply
+
+
+def test_trial_store_failure_while_taking_replies_still_returns_twiml():
+    class TakeFails(FakeStore):
+        def take_outbound(self, business_id, to):
+            raise RuntimeError("database is locked")
+
+    world = TrialWorld(ExtractedPayment(amount=15000, invoice_ref="INV-2234"), store=TakeFails())
+
+    assert twiml_messages(world.customer_says("paid 15000")) == []
+    assert len(world.held_for(CUSTOMER)) == 1  # still held for the next message
+
+
+@STORES
+def test_trial_owner_message_gets_their_own_held_messages(make_store):
+    world = TrialWorld(store=make_store(), payment=ExtractedPayment(amount=15000, invoice_ref="INV-2234"))
+    world.customer_says("paid 15000")
+    [prompt] = world.held_for(OWNER)
+
+    messages = twiml_messages(world.owner_says("hello"))
+
+    assert messages[0] == prompt["body"]
+    assert "Reply 1 Approve" in messages[-1]
+    assert world.held_for(OWNER) == []
+
+
+def test_default_mode_ignores_the_outbox_and_still_sends_through_the_messenger():
+    store = FakeStore()
+    store.enqueue_outbound(BIZ, CUSTOMER, "held", "text")
+    world = World(ExtractedPayment(amount=15000, invoice_ref="INV-2234"), store=store)
+
+    assert_empty_twiml(world.customer_says("paid 15000"))
+
+    assert len(world.texts_to(CUSTOMER)) == 1 and len(world.approval_ids()) == 1
+    assert [m["body"] for m in store.outbound(BIZ, CUSTOMER)] == ["held"]
+
+
+class SlowExtractor(FakeExtractor):
+    def __init__(self, result: ExtractedPayment, delay_s: float):
+        super().__init__(result)
+        self.delay_s = delay_s
+
+    def extract(self, text: str) -> ExtractedPayment:
+        time.sleep(self.delay_s)
+        return super().extract(text)
+
+
+def test_trial_reply_waits_for_the_pipeline_and_does_not_block_other_requests():
+    """The SIE work runs off the event loop: /healthz answers while a slow message is in flight."""
+    world = TrialWorld(extractor=SlowExtractor(ExtractedPayment(amount=15000, invoice_ref="INV-2234"), 0.5))
+    with ThreadPoolExecutor(1) as pool:
+        started = time.monotonic()
+        slow = pool.submit(world.customer_says, "paid 15000")
+        time.sleep(0.1)
+        health = world.client.get("/healthz")
+        health_s = time.monotonic() - started
+        [ack] = twiml_messages(slow.result())
+        total_s = time.monotonic() - started
+
+    assert health.status_code == 200 and health_s < 0.4
+    assert total_s >= 0.5 and ack
