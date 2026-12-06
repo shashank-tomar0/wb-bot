@@ -231,6 +231,96 @@ def test_case3_statement_row_goes_to_owner_without_customer_reply():
     assert applied.extracted_fields["upi_ref"] == "412345678901"
 
 
+class RecordingDecider(FakeDecisionEngine):
+    def __init__(self, decision: Decision):
+        super().__init__(decision)
+        self.payments: list[ExtractedPayment] = []
+
+    def decide(self, payment, match, invoice, rules, today) -> Decision:
+        self.payments.append(payment)
+        return super().decide(payment, match, invoice, rules, today)
+
+
+BANK_ROW = ExtractedPayment(
+    amount=15000, upi_ref="412345678901", payer_name="RAJESH TRADERS", raw_text="UPI/412345678901/RAJESH TRADERS"
+)
+
+
+def upi_world(customer_payment: ExtractedPayment) -> tuple[World, RecordingDecider]:
+    w = World(MARK_PAID, payment=customer_payment)
+    w.pipeline.decider = decider = RecordingDecider(MARK_PAID)
+    return w, decider
+
+
+def customer_approval(w: World):
+    [record] = [a for a in w.store.pending_approvals(BIZ) if a.customer_phone == CUSTOMER]
+    return record
+
+
+def test_demo_case3_english_upi_ref_is_matched_against_statement_csv_row():
+    w, decider = upi_world(ExtractedPayment(upi_ref="412345678901", language=Language.ENGLISH))
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+
+    w.customer_says("Paid via UPI ref 412345678901", input_type=InputType.UPI_REF)
+
+    used = decider.payments[-1]
+    assert (used.amount, used.payer_name, used.upi_ref) == (15000, "RAJESH TRADERS", "412345678901")
+    assert w.texts_to(CUSTOMER) == ["[en] checking"]
+    record = customer_approval(w)
+    assert record.status == ApprovalStatus.PENDING
+    assert record.match_confidence == 0.93
+    credit = record.extracted_fields["statement_credit"]
+    assert credit["amount"] == 15000
+    assert credit["row"]["raw_text"] == "UPI/412345678901/RAJESH TRADERS"
+    assert_untouched(w)
+
+
+def test_upi_ref_amount_conflicting_with_statement_uses_bank_amount_and_records_both():
+    w, decider = upi_world(
+        ExtractedPayment(amount=10000, upi_ref="412345678901", payer_name="Rajesh T", language=Language.ENGLISH)
+    )
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+
+    w.customer_says("Paid 10000 via UPI ref 412345678901", input_type=InputType.UPI_REF)
+
+    used = decider.payments[-1]
+    assert (used.amount, used.payer_name) == (15000, "Rajesh T")
+    fields = customer_approval(w).extracted_fields
+    assert fields["statement_credit"]["amount"] == 15000
+    assert fields["customer_amount"] == 10000
+    assert "10000" in fields["statement_mismatch"] and "15000" in fields["statement_mismatch"]
+    assert_untouched(w)
+
+
+def test_upi_ref_missing_from_statements_proceeds_with_customer_values():
+    w, decider = upi_world(ExtractedPayment(amount=15000, upi_ref="999999999999", language=Language.ENGLISH))
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+
+    w.customer_says("UPI ref 999999999999", input_type=InputType.UPI_REF)
+
+    assert decider.payments[-1].amount == 15000
+    fields = customer_approval(w).extracted_fields
+    assert fields["statement_credit"] is None
+    assert "statement_mismatch" not in fields
+
+
+def test_statement_credits_are_kept_even_when_the_row_is_not_matched():
+    w = World(ASK, scores={}, confident=False)
+
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+
+    assert w.store.find_statement_credit(BIZ, "412345678901") == BANK_ROW
+    assert w.approval_requests() == []
+
+
+def test_expire_approvals_before_onboarding_is_a_no_op():
+    w = World(MARK_PAID)
+
+    w.pipeline.expire_approvals("not_onboarded")
+
+    assert w.store.logs("not_onboarded") == []
+
+
 def test_case4_ambiguous_payer_asks_customer_and_does_not_guess():
     w = World(ASK, scores={"INV-2234": 0.52, "INV-2235": 0.5}, confident=False)
 

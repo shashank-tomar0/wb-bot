@@ -89,8 +89,8 @@ class Pipeline:
             trace.extracted_fields = {"transcript": text}
             self._log(trace, "transcribe")
 
-        payment = self.extractor.extract(text)
-        decision, match, invoice = self._decide(payment, rules, trace)
+        payment, statement_fields = self._verify_against_statement(msg.business_id, self.extractor.extract(text))
+        decision, match, invoice = self._decide(payment, rules, trace, statement_fields)
         if decision.action == Action.ASK_CLARIFICATION:
             # The rule engine may carry its guess in decision.invoice_id; never act on it here.
             candidates = [c.invoice_id for c in match.candidates]
@@ -108,6 +108,7 @@ class Pipeline:
 
     def handle_statement(self, business_id: str, payments: list[ExtractedPayment]) -> None:
         rules = self._rules(business_id)
+        self.store.save_statement_credits(business_id, payments)
         for payment in payments:
             trace = _Trace(business_id, None, InputType.STATEMENT_ROW)
             decision, _, invoice = self._decide(payment, rules, trace)
@@ -150,7 +151,9 @@ class Pipeline:
             self._log(trace, "customer_reply", ApprovalStatus.APPROVED, approver=sender, message=body)
 
     def expire_approvals(self, business_id: str) -> None:
-        rules = self._rules(business_id)
+        rules = self.store.get_rules(business_id)
+        if rules is None:
+            return
         deadline = self.clock() - timedelta(minutes=rules.approval_timeout_minutes)
         for approval in self.store.pending_approvals(business_id):
             if approval.requested_at > deadline:
@@ -158,11 +161,36 @@ class Pipeline:
             if self.store.resolve_approval(approval.approval_id, ApprovalStatus.TIMED_OUT, "system"):
                 self._log(_Trace.from_approval(approval), "approval_held", ApprovalStatus.TIMED_OUT)
 
+    def _verify_against_statement(self, business_id: str, payment: ExtractedPayment) -> tuple[ExtractedPayment, dict]:
+        """The bank row's amount is authoritative; the customer's payer name is kept. Approval still gates."""
+        if not payment.upi_ref:
+            return payment, {}
+        credit = self.store.find_statement_credit(business_id, payment.upi_ref)
+        if credit is None:
+            return payment, {"statement_credit": None}
+        fields = {"statement_credit": {"row": credit.model_dump(mode="json"), "amount": credit.amount}}
+        if (
+            payment.amount is not None
+            and credit.amount is not None
+            and round(payment.amount, 2) != round(credit.amount, 2)
+        ):
+            fields["customer_amount"] = payment.amount
+            fields["statement_mismatch"] = (
+                f"Customer said {payment.amount:.2f}; bank credit {payment.upi_ref} shows {credit.amount:.2f}."
+            )
+        verified = payment.model_copy(
+            update={
+                "amount": credit.amount if credit.amount is not None else payment.amount,
+                "payer_name": payment.payer_name or credit.payer_name,
+            }
+        )
+        return verified, fields
+
     def _decide(
-        self, payment: ExtractedPayment, rules: BusinessRules, trace: _Trace
+        self, payment: ExtractedPayment, rules: BusinessRules, trace: _Trace, extra_fields: dict | None = None
     ) -> tuple[Decision, MatchResult, Invoice | None]:
         trace.input_language = payment.language
-        trace.extracted_fields = payment.model_dump(mode="json")
+        trace.extracted_fields = payment.model_dump(mode="json") | (extra_fields or {})
         self._log(trace, "extract")
 
         match = self.matcher.match(payment, self.store.open_invoices(rules.business_id), rules)
