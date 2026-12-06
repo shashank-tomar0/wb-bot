@@ -72,7 +72,7 @@ def _whatsapp(number: str) -> str:
 class TwilioMessenger:
     def __init__(self, settings: Settings, client: Client | None = None, http: httpx.Client | None = None):
         self._sid = settings.twilio_account_sid
-        self._token = settings.twilio_auth_token
+        self._token = settings.twilio_auth_token.get_secret_value()
         self._from = settings.twilio_whatsapp_from
         self._content_sid = settings.twilio_approval_content_sid
         self._client = client or Client(self._sid, self._token)
