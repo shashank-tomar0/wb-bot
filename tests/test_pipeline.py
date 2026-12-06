@@ -16,6 +16,8 @@ from app.domain import (
     Tone,
 )
 from app.pipeline import Pipeline
+from app.replies import Replies
+from app.rules import RuleEngine
 from tests.fakes import (
     FakeDecisionEngine,
     FakeExtractor,
@@ -253,8 +255,8 @@ def upi_world(customer_payment: ExtractedPayment) -> tuple[World, RecordingDecid
 
 
 def customer_extract(w: World) -> dict:
-    [record] = [r for r in w.store.logs(BIZ) if r.step == "extract" and r.customer_id == CUSTOMER]
-    return record.extracted_fields
+    """The customer's own extract record; a supersede (WB-23) may add a second one for the merged payment."""
+    return next(r for r in w.store.logs(BIZ) if r.step == "extract" and r.customer_id == CUSTOMER).extracted_fields
 
 
 def test_demo_case3_english_upi_ref_is_matched_against_statement_csv_row():
@@ -402,17 +404,46 @@ def test_double_pay_from_statement_row_and_customer_ref_applies_the_credit_once(
 
     assert w.invoice("INV-2234").amount_paid == 15000
     assert w.invoice("INV-2236").amount_paid == 0
-    rejected = w.store.get_approval(customer_approval)
-    assert (rejected.status, rejected.approver) == (ApprovalStatus.REJECTED, "system")
+    # The owner's Approve resolved first; the claim then failed, so the approval is APPROVED without money.
+    approved = w.store.get_approval(customer_approval)
+    assert (approved.status, approved.approver) == (ApprovalStatus.APPROVED, OWNER)
     refused = w.store.logs(BIZ)[-1]
     assert (refused.step, refused.approval_status, refused.approver) == (
         "payment_ref_already_applied",
-        ApprovalStatus.REJECTED,
-        "system",
+        ApprovalStatus.APPROVED,
+        OWNER,
     )
+    assert refused.extracted_fields["applied"] is False
+    assert "payment_applied" not in [r.step for r in w.store.logs(BIZ) if r.customer_id == CUSTOMER]
     [notice] = w.texts_to(OWNER)
     assert "412345678901" in notice and customer_approval in notice and "\n" not in notice
     assert w.texts_to(CUSTOMER) == ["[en] checking"]
+
+
+class RejectLandsFirstStore(FakeStore):
+    """The owner's Reject (another worker) resolves the approval just before our Approve's resolve_approval."""
+
+    def resolve_approval(self, approval_id, status, approver) -> bool:
+        if status == ApprovalStatus.APPROVED:
+            super().resolve_approval(approval_id, ApprovalStatus.REJECTED, OWNER)
+        return super().resolve_approval(approval_id, status, approver)
+
+
+def test_approve_that_loses_to_a_reject_leaves_no_stranded_claim():
+    w = World(MARK_PAID)
+    racy = RejectLandsFirstStore()
+    racy.rules, racy.invoices = w.store.rules, w.store.invoices
+    w.store = racy
+    w.pipeline = w.make_pipeline(MARK_PAID)
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+    approval_id = w.only_approval_id()
+
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+
+    assert w.status(approval_id) == ApprovalStatus.REJECTED
+    assert racy.claims == {}
+    assert_untouched(w)
+    assert w.steps()[-1] == "approval_not_pending"
 
 
 def test_approved_ref_claims_the_credit_for_that_approval():
@@ -460,6 +491,103 @@ def test_rejected_or_timed_out_approval_does_not_claim_the_credit():
 
     assert w.status(third) == ApprovalStatus.APPROVED
     assert w.invoice().amount_paid == 15000
+
+
+# --- a duplicate with different evidence supersedes the pending approval (WB-23) ------------------------------------
+
+
+def superseding_world() -> World:
+    """Real rules and replies: the merged payment reaches the owner as statement_amount_conflict with both amounts."""
+    w = World(MARK_PAID, payment=ExtractedPayment(amount=10000, upi_ref="412345678901", language=Language.ENGLISH))
+    w.pipeline.decider = RuleEngine()
+    w.pipeline.replies = Replies()
+    return w
+
+
+def customer_pays_10000_by_ref(w: World):
+    w.customer_says("Paid 10000 via UPI ref 412345678901", input_type=InputType.UPI_REF)
+
+
+def assert_superseded_into_one_conflict_approval(w: World):
+    [first_request, second_request] = w.approval_requests()
+    old_id, new_id = first_request["approval_id"], second_request["approval_id"]
+    assert pending_ids(w) == [new_id]
+
+    old = w.store.get_approval(old_id)
+    assert (old.status, old.approver) == (ApprovalStatus.REJECTED, "system")
+    new = w.store.get_approval(new_id)
+    assert (new.decision.action, new.decision.rule_applied) == (Action.FLAG_MISMATCH, "statement_amount_conflict")
+    assert (new.payment_ref, new.customer_phone) == ("412345678901", CUSTOMER)
+    assert (new.extracted_fields["amount"], new.extracted_fields["statement_amount"]) == (10000, 15000)
+    assert "Bank statement: ₹15,000 (verified)" in second_request["body"]
+    assert "Customer said ₹10,000" in second_request["body"]
+
+    superseded = next(r for r in w.store.logs(BIZ) if r.step == "approval_superseded")
+    assert superseded.extracted_fields["superseded_approval_id"] == old_id
+    assert superseded.extracted_fields["approval_id"] == new_id
+    [notice] = w.texts_to(OWNER)
+    assert old_id in notice and new_id in notice and "\n" not in notice
+    assert "10,000" in notice and "15,000" in notice
+    assert "duplicate_payment_ref" not in w.steps()
+
+    for approval_id in (old_id, new_id):
+        w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+    assert w.invoice().amount_paid <= 15000
+    assert "payment_applied" not in w.steps()  # a flagged conflict moves no money even when approved
+
+
+def test_customer_10000_then_statement_15000_supersedes_into_one_conflict_approval():
+    w = superseding_world()
+    customer_pays_10000_by_ref(w)
+    assert w.store.get_approval(w.only_approval_id()).decision.rule_applied == "partial_payment_hold"
+
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+
+    assert_superseded_into_one_conflict_approval(w)
+    assert w.texts_to(CUSTOMER)[0] == w.pipeline.replies.pending_acknowledgement(Language.ENGLISH, w.invoice())
+
+
+def test_statement_15000_then_customer_10000_supersedes_into_one_conflict_approval():
+    w = superseding_world()
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+    assert w.store.get_approval(w.only_approval_id()).decision.rule_applied == "exact_match_close"
+
+    customer_pays_10000_by_ref(w)
+
+    assert_superseded_into_one_conflict_approval(w)
+    assert w.texts_to(CUSTOMER)[0] == w.pipeline.replies.pending_acknowledgement(Language.ENGLISH, w.invoice())
+
+
+def test_statement_reupload_after_supersede_does_not_supersede_again():
+    w = superseding_world()
+    customer_pays_10000_by_ref(w)
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+    [merged] = pending_ids(w)
+
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+    customer_pays_10000_by_ref(w)
+
+    assert pending_ids(w) == [merged]
+    assert len(w.approval_requests()) == 2
+    assert w.steps().count("approval_superseded") == 1
+    assert w.steps().count("duplicate_payment_ref") == 2
+
+
+def test_customer_amount_then_matching_statement_supersedes_and_approve_all_applies_once():
+    w = superseding_world()
+    w.extractor.result = ExtractedPayment(amount=15000, upi_ref="412345678901", language=Language.ENGLISH)
+    w.customer_says("Paid 15000 via UPI ref 412345678901", input_type=InputType.UPI_REF)
+
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+
+    [old_id, new_id] = [r["approval_id"] for r in w.approval_requests()]
+    assert pending_ids(w) == [new_id]
+    assert w.store.get_approval(new_id).decision.rule_applied == "exact_match_close"
+    assert "Bank statement: ₹15,000 (verified)" in w.approval_requests()[1]["body"]
+    for approval_id in (old_id, new_id, new_id):
+        w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+    assert w.invoice().amount_paid == 15000
+    assert w.steps().count("payment_applied") == 1
 
 
 def test_statement_credits_are_kept_even_when_the_row_is_not_matched():
