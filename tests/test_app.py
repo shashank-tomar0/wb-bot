@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.auth import ADMIN_COOKIE
 from app.config import Settings
 from app.domain import BusinessRules
 from app.main import Deps, create_app
@@ -96,3 +97,28 @@ def test_api_docs_can_be_turned_on(path):
     )
 
     assert TestClient(app).get(path).status_code == 200
+
+
+def test_logs_page_opened_with_query_token_sets_the_admin_cookie_for_later_requests():
+    settings = Settings(_env_file=None, admin_token="s3cret")
+    client = TestClient(create_app(settings, deps=Deps(store=SqliteStore(":memory:"), messenger=FakeMessenger())))
+
+    page = client.get("/logs", params={"token": "s3cret"})
+
+    assert page.status_code == 200
+    cookie = page.headers["set-cookie"]
+    assert cookie.startswith(f"{ADMIN_COOKIE}=s3cret;")
+    assert "HttpOnly" in cookie and "SameSite=strict" in cookie and "Path=/" in cookie
+    assert "s3cret" not in page.text
+    assert client.get("/logs.json").status_code == 200
+    assert client.get("/onboarding").status_code == 200
+
+
+def test_logs_page_with_header_token_sets_no_cookie():
+    settings = Settings(_env_file=None, admin_token="s3cret")
+    client = TestClient(create_app(settings, deps=Deps(store=SqliteStore(":memory:"), messenger=FakeMessenger())))
+
+    page = client.get("/logs", headers={"X-Admin-Token": "s3cret"})
+
+    assert page.status_code == 200
+    assert "set-cookie" not in page.headers
