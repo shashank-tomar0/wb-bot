@@ -43,9 +43,28 @@ adapters. More detail is in `docs/ARCHITECTURE.md`.
 | Step | SIE call | Default model (`app/config.py`) | Code |
 |---|---|---|---|
 | Voice note to text | `extract` with an audio item | `openai/whisper-large-v3-turbo` (`SIE_STT_MODEL`) | `app/sie/transcriber.py`, `SieTranscriber.transcribe` |
-| Amount, invoice number, UPI reference, payer name, date from free text | `extract` with labels | `urchade/gliner_multi-v2.1` (`SIE_EXTRACT_MODEL`) | `app/sie/extractor.py`, `SieExtractor.extract` |
+| Amount, invoice number, UPI reference, payer name, date from free text | `extract` with labels | `fastino/gliner2-large-v1` (`SIE_EXTRACT_MODEL`) | `app/sie/extractor.py`, `SieExtractor.extract` |
 | Shortlist open invoices for a payment | `encode`, then cosine similarity | `BAAI/bge-m3` (`SIE_EMBED_MODEL`) | `app/sie/matcher.py`, `SieMatcher._shortlist` |
-| Rank the shortlist and give a confidence | `score` | `BAAI/bge-reranker-v2-m3` (`SIE_RERANK_MODEL`) | `app/sie/matcher.py`, `SieMatcher._rerank` |
+| Rank the shortlist and give a confidence | `score` | `Qwen/Qwen3-Reranker-0.6B` (`SIE_RERANK_MODEL`) | `app/sie/matcher.py`, `SieMatcher._rerank` |
+
+Why these models: `BAAI/bge-reranker-v2-m3` is not served on SIE Serverless, so the reranker is
+`Qwen/Qwen3-Reranker-0.6B`. `urchade/gliner_multi-v2.1` missed spans in live tests, so extraction uses
+`fastino/gliner2-large-v1`.
+
+What live runs have shown so far (evidence files under `.prove-it/`, kept out of git):
+
+- `.prove-it/sie-live-extractor.txt` lines 1-7: `gliner2-large-v1` on seven Hindi, Hinglish and English messages
+  returned the expected amount, invoice, UPI ref and payer for all seven. On line 2 (Devanagari, `बिल 2234`) the regex
+  fallback filled part of the result (`src=['fallback', 'sie']`).
+- `.prove-it/sie-whisper-tts.txt` lines 1-2: Whisper transcribed the Hindi TTS voice note
+  (`tests/fixtures/hindi_tts_payment.ogg`) as `मैंने invoice 2-2-4-1 के लिए 8,500 रुपये भीज दिये हैं।`. The amount
+  came out right (8500), but the spoken invoice number came out as `INV-2` instead of `INV-2241`. WB-36 (open)
+  fixes this.
+- `.prove-it/demo-live-1.txt` lines 164-175: the first live demo run passed cases 1, 3, 4, 4b, 5 and 6 and failed
+  case 2. That run still used the older `hinglish_payment.ogg` fixture, and its transcript gave the reranker an
+  empty query, which Qwen3 rejects (`Qwen2FlashCrossEncoder requires text input`, line 24). WB-36 also covers that.
+
+These are single runs on a handful of messages. They are not an accuracy measurement.
 
 Why each one carries weight:
 
@@ -53,12 +72,12 @@ Why each one carries weight:
 - `extract` is the only source of the payment fields. If SIE reports an error the message fails and the customer gets
   a "we are checking" reply. A regex fills a field only when SIE succeeded but found no span for it, and those
   entities are tagged `"source": "fallback"` in the log, so the log shows which values came from the model.
-- `encode` and `score` do the fuzzy matching. When a message has no invoice number (demo cases 2, 3 and 4), they decide
+- `encode` and `score` do the fuzzy matching. When a message has no invoice number (demo cases 3 and 4), they decide
   which invoice it belongs to, and the rerank score is the confidence the rules compare against
   `match_confidence_threshold` and `ambiguity_margin`. Below the threshold, or with two candidates too close
   together, the bot asks the customer instead of picking one.
 - When a message names an invoice number that exists, `SieMatcher` matches it directly with score 1.0 and does not call
-  `encode` or `score` (demo cases 1 and 5).
+  `encode` or `score` (demo cases 1 and 5, and case 2 once WB-36 merges).
 
 The rules themselves never go through a model. `RuleEngine.decide` in `app/rules.py` is plain Python over the rules
 JSON saved at onboarding. The optional intent classifier and outgoing-message guard from spec section 6 are not built.
@@ -129,18 +148,38 @@ uv run python demo/run_demo.py --offline   # scripted SIE responses, no keys
 uv run python demo/run_demo.py --live      # real SIE, needs SIE_API_KEY
 ```
 
-Offline run (SIE responses scripted in `demo/scripted_sie.json`, no model ran):
+Offline run on this branch (SIE responses scripted in `demo/scripted_sie.json`, no model ran). Case 2 shows `DIFF`
+until WB-36 merges, because the extractor turns the transcript's `2-2-4-1` into `INV-2`:
 
 | Case | Input   | Lang     | Matched  | Conf | Rule                      | Owner   | Approval | Invoice after                | Reply    | SIE calls                                    | Result |
 |------|---------|----------|----------|------|---------------------------|---------|----------|------------------------------|----------|----------------------------------------------|--------|
 | 1    | text    | hi       | INV-2234 | 1.00 | exact_match_close         | approve | approved | INV-2234 paid                | hi       | extract(text)                                | OK     |
-| 2    | voice   | hinglish | INV-2241 | 0.91 | exact_match_close         | approve | approved | INV-2241 paid                | hinglish | extract(audio) extract(text) encode x2 score | OK     |
+| 2    | voice   | hi       | (asks)   | 0.02 | low_confidence_ask        | approve | none     | INV-2241 open                | hi       | extract(audio) extract(text) encode x2 score | DIFF   |
 | 3    | upi_ref | en       | INV-2250 | 0.88 | exact_match_close         | approve | approved | INV-2250 paid                | en       | extract(text) encode x4 score x2             | OK     |
 | 4    | text    | hinglish | (asks)   | 0.71 | low_confidence_ask        |         | none     | INV-2255 open, INV-2256 open | hinglish | extract(text) encode x2 score                | OK     |
 | 4b   | text    | hinglish | (asks)   | 0.71 | low_confidence_ask        |         | none     | INV-2255 open, INV-2256 open | hinglish | extract(text) encode x2 score                | OK     |
 | 5    | text    | en       | INV-2262 | 1.00 | partial_payment_hold      | reject  | rejected | INV-2262 open                | en       | extract(text)                                | OK     |
 | 6    | text    | en       | INV-2270 | 1.00 | statement_amount_conflict |         | pending  | INV-2270 open                | en       | extract(text)                                | OK     |
 
+Live run on this branch, 2026-12-07 (real SIE Serverless with the models above, WhatsApp printed, not sent):
+
+| Case | Input   | Lang     | Matched  | Conf | Rule                      | Owner   | Approval | Invoice after                | Reply    | SIE calls                                    | Result |
+|------|---------|----------|----------|------|---------------------------|---------|----------|------------------------------|----------|----------------------------------------------|--------|
+| 1    | text    | hi       | INV-2234 | 1.00 | exact_match_close         | approve | approved | INV-2234 paid                | hi       | extract(text)                                | OK     |
+| 2    | voice   | hi       | INV-2241 | 1.00 | exact_match_close         | approve | approved | INV-2241 paid                | hi       | extract(audio) extract(text) encode x2 score | DIFF   |
+| 3    | upi_ref | en       | INV-2250 | 1.00 | exact_match_close         | approve | approved | INV-2250 paid                | en       | extract(text) encode x4 score x2             | OK     |
+| 4    | text    | hinglish | (asks)   | 1.00 | low_confidence_ask        |         | none     | INV-2255 open, INV-2256 open | hinglish | extract(text) encode x2 score                | OK     |
+| 4b   | text    | hinglish | (asks)   | 1.00 | low_confidence_ask        |         | none     | INV-2255 open, INV-2256 open | hinglish | extract(text) encode x2 score                | OK     |
+| 5    | text    | en       | INV-2262 | 1.00 | partial_payment_hold      | reject  | rejected | INV-2262 open                | en       | extract(text)                                | OK     |
+| 6    | text    | en       | INV-2270 | 1.00 | statement_amount_conflict |         | pending  | INV-2270 open                | en       | extract(text)                                | OK     |
+
+Case 2 is a Hindi voice note (`tests/fixtures/hindi_tts_payment.ogg`, Google TTS reading "मैंने इनवॉइस दो दो चार एक
+के लिए आठ हज़ार पाँच सौ रुपये भेज दिए हैं"). Offline, the transcript and extract spans are the ones live SIE returned
+for that file (`2-2-4-1` as the invoice number, `8,500` as the amount). The extractor must join the spoken digits into
+`INV-2241`, which then matches directly. Until WB-36 merges it produces `INV-2`, and case 2 is `DIFF` in both modes.
+Offline, the `INV-2 | 8500.0` query falls to the scripted default score and the bot asks the customer. In the live
+run above, the Qwen3 reranker scored INV-2241 at 1.00 on that query (its balance is ₹8,500), so the owner approved and
+the invoice was paid, but the match came from the amount, not the spoken invoice number.
 Case 3 is the messy reference: the customer sends only `UPI ref 412345678901`, the amount and payer `MEERA GEN STR`
 come from the bank statement row, and the match is to "Meera General Stores". The statement upload already opened an
 approval for that credit, with no customer phone. The customer's message supersedes it: the statement-row approval

@@ -9,7 +9,7 @@ Both modes use the real FastAPI app (create_app + TestClient, signed Twilio webh
 temp file, RuleEngine, Replies and the real SIE adapters in app/sie/. The only difference is the SIE client under those
 adapters: --offline plugs in ScriptedSie, which answers from demo/scripted_sie.json; --live uses the SIE SDK client.
 WhatsApp is never contacted: DemoMessenger prints outgoing messages and serves the voice note from
-tests/fixtures/hinglish_payment.ogg. Setup goes through the owner endpoints: /onboarding for rules and invoices, then
+tests/fixtures/hindi_tts_payment.ogg. Setup goes through the owner endpoints: /onboarding for rules and invoices, then
 POST /statements for the bank CSV, which opens owner approvals for the matched credit rows before case 1.
 
 Writes demo/out/log.json (every LogRecord) and demo/out/summary.md. Exits 1 if any case's outcome differs from
@@ -44,7 +44,7 @@ from app.store import SqliteStore  # noqa: E402
 DEMO = Path(__file__).resolve().parent
 DATA = DEMO / "data"
 OUT = DEMO / "out"
-VOICE_NOTE = ROOT / "tests" / "fixtures" / "hinglish_payment.ogg"
+VOICE_NOTE = ROOT / "tests" / "fixtures" / "hindi_tts_payment.ogg"
 
 OFFLINE_LABEL = "offline: scripted SIE outputs"
 LIVE_LABEL = "live: real SIE; WhatsApp messages printed, not sent"
@@ -88,22 +88,23 @@ CASES = [
     ),
     Case(
         id="2",
-        title="Voice note, Hinglish: transcribed, extracted, matched by payer name",
+        title="Voice note, Hindi: transcribed, extracted, matched by the spoken invoice number",
         input_format="voice",
         sender="+919822222222",
         form={
             "Body": "",
             "NumMedia": "1",
-            "MediaUrl0": "https://api.twilio.com/demo/Media/hinglish_payment",
+            "MediaUrl0": "https://api.twilio.com/demo/Media/hindi_tts_payment",
             "MediaContentType0": "audio/ogg",
         },
         owner_action="approve",
         expected={
             "invoice": "INV-2241",
+            "invoice_ref": "INV-2241",
             "rule": "exact_match_close",
             "approval": "approved",
             "invoices_after": {"INV-2241": "paid"},
-            "reply_language": "hinglish",
+            "reply_language": "hi",
             "transcribed": True,
         },
     ),
@@ -504,6 +505,9 @@ class Demo:
         }
         if "transcribed" in case.expected:
             actual["transcribed"] = any(r.step == "transcribe" for r in records)
+        if "invoice_ref" in case.expected:
+            extract = next((r for r in records if r.step == "extract"), None)
+            actual["invoice_ref"] = extract.extracted_fields.get("invoice_ref") if extract else None
         if "statement_row_used" in case.expected:
             extract = next((r for r in records if r.step == "extract"), None)
             actual["statement_row_used"] = bool(extract and extract.extracted_fields.get("statement_credit"))

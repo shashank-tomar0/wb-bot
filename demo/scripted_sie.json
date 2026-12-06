@@ -1,6 +1,6 @@
 {
   "label": "offline: scripted SIE outputs",
-  "about": "Hand-written stand-ins for SIE responses, used by demo/run_demo.py --offline. None of this is model output. extract: entity spans per case (start/end are computed from the text). transcript: what speech-to-text returns for the voice note. score: reranker scores per invoice; invoices not listed get default_score. encode: the stand-in returns one-hot invoice vectors and a query vector built from the scores, so the encode shortlist follows the same numbers. statement: the POST /statements upload during setup; score_by_ref holds reranker scores per credit row, keyed by the UPI ref in the matcher's query.",
+  "about": "Hand-written stand-ins for SIE responses, used by demo/run_demo.py --offline. No model runs offline. Case 2's transcript and spans are copied from live SIE output (whisper-large-v3-turbo on tests/fixtures/hindi_tts_payment.ogg, then gliner2-large-v1 on that transcript); the other entries are hand-written. extract: entity spans per case (start/end are computed from the text). transcript: what speech-to-text returns for the voice note. score: reranker scores per invoice; invoices not listed get default_score. encode: the stand-in returns one-hot invoice vectors and a query vector built from the scores, so the encode shortlist follows the same numbers. statement: the POST /statements upload during setup; score_by_ref holds reranker scores per credit row, keyed by the UPI ref in the matcher's query.",
   "default_score": 0.02,
   "cases": {
     "statement": {
@@ -31,23 +31,20 @@
       "score": {}
     },
     "2": {
-      "transcript": "Haan ji, Gupta Kirana se bol raha hoon. Aaj 8,500 bhej diya hai UPI se, check kar lijiye.",
+      "transcript": "मैंने invoice 2-2-4-1 के लिए 8,500 रुपये भीज दिये हैं।",
       "extract": [
+        {
+          "text": "2-2-4-1",
+          "label": "invoice number",
+          "score": 0.986
+        },
         {
           "text": "8,500",
           "label": "amount",
-          "score": 0.9
-        },
-        {
-          "text": "Gupta Kirana",
-          "label": "payer name",
-          "score": 0.86
+          "score": 0.676
         }
       ],
-      "score": {
-        "INV-2241": 0.91,
-        "INV-2238": 0.34
-      }
+      "score": {}
     },
     "3": {
       "extract": [
