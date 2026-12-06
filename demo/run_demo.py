@@ -109,7 +109,7 @@ CASES = [
     ),
     Case(
         id="3",
-        title="UPI reference only, English: amount and payer come from the bank statement row",
+        title="UPI ref only, English: the ref supersedes the bank-row approval, one approve, customer confirmed",
         input_format="upi_ref",
         sender="+919833333333",
         form={"Body": "UPI ref 412345678901"},
@@ -121,8 +121,10 @@ CASES = [
             "invoices_after": {"INV-2250": "paid"},
             "reply_language": "en",
             "statement_row_used": True,
-            "approvals_for_ref": 1,
+            "live_approvals_for_ref": 1,
             "payments_for_ref": 1,
+            "superseded_for_ref": [{"status": "rejected", "approver": "system", "reason": "customer_identified"}],
+            "customer_confirmed": True,
         },
         payment_ref="412345678901",
     ),
@@ -428,6 +430,7 @@ class Demo:
             if duplicate:
                 approval_id = duplicate.extracted_fields["existing_approval_id"]
                 self.say(f"  (no new approval: UPI ref already has pending statement-row approval {approval_id})")
+        owner_sent = None
         if case.owner_action and approval_id:
             button = {"approve": "Approve", "reject": "Reject"}[case.owner_action]
             self.say(f"  IN from owner {OWNER}: taps {button} on {approval_id}")
@@ -444,11 +447,20 @@ class Demo:
         sent = self.messenger.sent[sent_before:]
         self.say(f"  LOG steps: {', '.join(r.step for r in records)}")
         self.say(f"  SIE calls: {', '.join(self.sie.calls) or 'none'}")
-        actual = self.outcome(case, records, sent, approval_id)
-        counts = {k: actual[k] for k in ("approvals_for_ref", "pending_for_ref", "payments_for_ref") if k in actual}
+        after_owner = self.messenger.sent[owner_sent:] if owner_sent is not None else []
+        actual = self.outcome(case, records, sent, approval_id, after_owner)
+        count_keys = ("live_approvals_for_ref", "pending_for_ref", "payments_for_ref")
+        counts = {k: actual[k] for k in count_keys if k in actual}
         if counts:
             shown = ", ".join(f"{k.replace('_for_ref', '')} {v}" for k, v in counts.items())
             self.say(f"  UPI ref {case.payment_ref} over the whole run: {shown}")
+        for superseded in actual.get("superseded_for_ref", []):
+            self.say(
+                f"  superseded approval for the ref: {superseded['status']} by {superseded['approver']} "
+                f"({superseded['reason']})"
+            )
+        if "customer_confirmed" in actual:
+            self.say(f"  customer confirmed after Approve: {'yes' if actual['customer_confirmed'] else 'no'}")
         diffs = {k: {"expected": v, "actual": actual.get(k)} for k, v in case.expected.items() if actual.get(k) != v}
         for key, diff in diffs.items():
             self.say(f"  DIFF {key}: expected {diff['expected']!r}, got {diff['actual']!r}")
@@ -466,7 +478,16 @@ class Demo:
             "diffs": diffs,
         }
 
-    def outcome(self, case: Case, records: list, sent: list[dict], approval_id: str | None) -> dict:
+    def approvals_for_ref(self, payment_ref: str) -> list:
+        """Every approval opened for the bank credit over the whole run, superseded ones included. Each approval
+        the app opens goes to the owner as a prompt, so the prompts sent so far list them all."""
+        ids = dict.fromkeys(m["approval_id"] for m in self.messenger.sent if m["kind"] == "approval")
+        approvals = (self.store.get_approval(i) for i in ids)
+        return [a for a in approvals if a is not None and a.payment_ref == payment_ref]
+
+    def outcome(
+        self, case: Case, records: list, sent: list[dict], approval_id: str | None, after_owner: list[dict]
+    ) -> dict:
         decide = next((r for r in records if r.step == "decide"), None)
         approval = self.store.get_approval(approval_id) if approval_id else None
         to_customer = [m["body"] for m in sent if m["to"] == case.sender]
@@ -489,13 +510,32 @@ class Demo:
         if case.payment_ref:
             run_logs = self.store.logs(BIZ)
             for_ref = [r for r in run_logs if r.extracted_fields.get("upi_ref") == case.payment_ref]
-            if "approvals_for_ref" in case.expected:
-                actual["approvals_for_ref"] = sum(r.step == "approval_requested" for r in for_ref)
+            approvals = self.approvals_for_ref(case.payment_ref)
+            if "live_approvals_for_ref" in case.expected:
+                live = ("pending", "approved")
+                actual["live_approvals_for_ref"] = sum(a.status.value in live for a in approvals)
+            if "superseded_for_ref" in case.expected:
+                reasons = {
+                    r.extracted_fields.get("superseded_approval_id"): r.extracted_fields.get("reason")
+                    for r in for_ref
+                    if r.step == "approval_superseded"
+                }
+                actual["superseded_for_ref"] = [
+                    {"status": a.status.value, "approver": a.approver, "reason": reasons.get(a.approval_id)}
+                    for a in approvals
+                    if a.status.value not in ("pending", "approved")
+                ]
             if "payments_for_ref" in case.expected:
                 actual["payments_for_ref"] = sum(r.step == "payment_applied" for r in for_ref)
             if "pending_for_ref" in case.expected:
                 pending = self.store.pending_approvals(BIZ)
                 actual["pending_for_ref"] = sum(a.payment_ref == case.payment_ref for a in pending)
+        if "customer_confirmed" in case.expected:
+            # A message to the customer after the owner's Approve that names the invoice, whatever its wording.
+            invoice_id = case.expected["invoice"]
+            actual["customer_confirmed"] = any(
+                m["to"] == case.sender and m["kind"] == "text" and invoice_id in m["body"] for m in after_owner
+            )
         if "superseded_statement_approval" in case.expected:
             actual["superseded_statement_approval"] = any(r.step == "approval_superseded" for r in records)
         if "owner_prompt_amounts" in case.expected:

@@ -65,11 +65,17 @@ scores for these rows are under `"statement"` in `scripted_sie.json`, keyed by U
 Two cases then send a customer message for a bank credit that already has a pending approval (`app/pipeline.py`):
 
 - Case 3 sends only the UPI ref. `Pipeline._request_approval` finds the pending statement-row approval for the ref
-  (`_pending_for_ref`), and since the message brings no new amount it logs `duplicate_payment_ref` and opens nothing.
-  The runner approves the statement-row approval. On Approve, `Pipeline._within_bank_credit` checks the amount
-  against the bank credit and `Pipeline._claim` binds the credit with `Store.claim_payment_ref`, so a later approval
-  for the same ref could not apply it again. The case prints, and records in `log.json`, one approval and one payment
-  for ref `412345678901` over the whole run.
+  (`_pending_for_ref`). The message brings no new amount, but it identifies the customer, whom the statement row
+  lacks, so `Pipeline._supersede` rejects the statement-row approval as `system` (logged as `approval_superseded`
+  with reason `customer_identified`) and opens one approval for the same ₹12,000 that carries the customer's phone.
+  The owner gets that new prompt and no separate "replaced" notice, since the money is unchanged. Matching runs
+  twice in this case (`encode x4 score x2`): once for the message and once when the merged payment is decided again.
+  The runner approves the new approval once. On Approve, `Pipeline._within_bank_credit` checks the amount against
+  the bank credit, `Pipeline._claim` binds the credit with `Store.claim_payment_ref`, so no other approval for the
+  ref could apply it again, and the customer gets the paid confirmation. The runner checks, over the whole run, that
+  ref `412345678901` has exactly one live approval (pending or approved), one payment applied, and one superseded
+  approval rejected by `system` with reason `customer_identified`, and that a message naming `INV-2250` went to the
+  customer after Approve.
 - Case 6 says ₹3,500 while the bank row shows ₹4,000. `Pipeline._supersede` rejects the statement-row approval as
   `system`, opens a `statement_amount_conflict` approval whose prompt shows both amounts, and tells the owner which
   approval replaced which. The runner leaves it pending, so the invoice stays open.
