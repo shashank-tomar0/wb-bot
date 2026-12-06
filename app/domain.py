@@ -141,6 +141,7 @@ class LogRecord(BaseModel):
     match_candidate: str | None
     match_confidence: float | None
     rule_applied: str | None
+    rule_reason: str | None = None  # Decision.reason: which numbers made the rule fire (spec 5.5)
     decision: Action | None
     approval_status: ApprovalStatus
     approver: str | None
