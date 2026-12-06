@@ -7,6 +7,7 @@ import itertools
 from app.domain import (
     ApprovalRecord,
     ApprovalStatus,
+    BalanceChangedError,
     BusinessRules,
     Decision,
     ExtractedPayment,
@@ -91,8 +92,10 @@ class FakeStore:
     def get_invoice(self, business_id, invoice_id):
         return self.invoices.get((business_id, invoice_id))
 
-    def apply_payment(self, business_id, invoice_id, amount):
+    def apply_payment(self, business_id, invoice_id, amount, *, expected_balance=None):
         inv = self.invoices[(business_id, invoice_id)]
+        if expected_balance is not None and round(inv.balance, 2) != round(expected_balance, 2):
+            raise BalanceChangedError(f"{invoice_id}: balance {inv.balance} != expected {expected_balance}")
         paid = round(inv.amount_paid + amount, 2)
         status = InvoiceStatus.PAID if paid >= round(inv.amount_due, 2) else InvoiceStatus.PARTIAL
         inv = inv.model_copy(update={"amount_paid": paid, "status": status})
@@ -128,7 +131,7 @@ class FakeStore:
     def save_statement_credits(self, business_id, credits):
         for c in credits:
             if c.upi_ref:
-                self.credits[(business_id, c.upi_ref)] = c
+                self.credits.setdefault((business_id, c.upi_ref), c)
 
     def find_statement_credit(self, business_id, upi_ref):
         return self.credits.get((business_id, upi_ref))

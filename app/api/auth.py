@@ -25,3 +25,8 @@ def admin_guard(admin_token: str):
             raise HTTPException(status_code=401, detail="invalid admin token")
 
     return require_admin
+
+
+def remember_admin(response, token: str) -> None:
+    """Turn a one-time `?token=` into the HttpOnly session cookie the admin pages use afterwards."""
+    response.set_cookie(ADMIN_COOKIE, token, httponly=True, samesite="strict", path="/")
