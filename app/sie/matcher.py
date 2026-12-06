@@ -5,8 +5,9 @@ from app.domain import BusinessRules, ExtractedPayment, Invoice, MatchCandidate,
 
 
 def _query_text(payment: ExtractedPayment) -> str:
+    """Structured fields, else the customer's own words. Empty means there is nothing to match on."""
     parts = [payment.payer_name, payment.invoice_ref, payment.upi_ref, payment.amount]
-    return " | ".join(str(p) for p in parts if p is not None)
+    return " | ".join(str(p) for p in parts if p is not None) or payment.raw_text.strip()
 
 
 def _doc_text(inv: Invoice) -> str:
@@ -31,6 +32,8 @@ class SieMatcher:
             candidates = [MatchCandidate(invoice_id=exact.invoice_id, score=1.0)]
         else:
             query = _query_text(payment)
+            if not query:  # SIE rerankers reject empty text; no match lets the pipeline ask the customer.
+                return MatchResult(best=None, candidates=[], confident=False)
             candidates = self._rerank(query, self._shortlist(query, open_invoices))
         return MatchResult(best=candidates[0], candidates=candidates, confident=self._confident(candidates, rules))
 

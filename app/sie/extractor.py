@@ -23,7 +23,11 @@ AMOUNT = re.compile(
     re.I,
 )
 UNIT_MULTIPLIERS = {"k": 1_000, "lakh": 100_000, "lac": 100_000, "crore": 10_000_000, "cr": 10_000_000}
-INVOICE = re.compile(r"\b(?:inv(?:oice)?|bill|बिल)(?:\s*(?:no\.?|number|#))?\s*[-#:]?\s*\d+", re.I)
+INVOICE = re.compile(
+    r"\b(?:inv(?:oice)?|bill|बिल)(?:\s*(?:no\.?|number|#))?\s*[-#:]?\s*(?:\d(?:[\s-]\d)+(?!\d)|\d+)", re.I
+)
+# Whisper writes spoken digits as "2-2-4-1" or "2 2 4 1". Only runs of single digits are joined, so "2026-11-20" stays.
+SPOKEN_DIGITS = re.compile(r"(?<!\d)\d(?:[\s-]\d)+(?!\d)")
 UPI = re.compile(r"(?<!\d)(?:\d{12}|\d{4} \d{4} \d{4})(?!\d)")
 MOBILE = re.compile(r"(?<![\d+])(?:\+?91[\s-]?)?[6-9]\d{9}(?!\d)")
 DATE = re.compile(r"(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})(?!\d)")
@@ -45,7 +49,8 @@ def normalise_amount(span: str) -> float | None:
 
 
 def normalise_invoice_ref(span: str) -> str | None:
-    match = re.search(r"\d+", _digits(span))
+    joined = SPOKEN_DIGITS.sub(lambda m: re.sub(r"[\s-]", "", m.group()), _digits(span))
+    match = re.search(r"\d+", joined)
     return f"INV-{match.group()}" if match else None
 
 

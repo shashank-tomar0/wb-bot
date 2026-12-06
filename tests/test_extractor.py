@@ -106,6 +106,23 @@ def test_invoice_ref_with_devanagari_digits():
     assert payment.invoice_ref == "INV-2234"
 
 
+@pytest.mark.parametrize("span", ["2-2-4-1", "2 2 4 1", "invoice 2-2-4-1", "INV 2 2 4 1", "२-२-४-१"])
+def test_invoice_ref_spoken_as_single_digits_is_joined(span):
+    payment, _ = run(f"paid for {span} ok", (span, "invoice number"))
+    assert payment.invoice_ref == "INV-2241"
+
+
+def test_invoice_ref_date_like_span_is_not_joined():
+    payment, _ = run("invoice 2026-11-20", ("2026-11-20", "invoice number"))
+    assert payment.invoice_ref == "INV-2026"
+
+
+def test_fallback_invoice_ref_joins_spoken_digits_and_keeps_them_out_of_amount():
+    payment, _ = run("मैंने invoice 2-2-4-1 के लिए 8,500 रुपये भेज दिये")
+    assert payment.invoice_ref == "INV-2241"
+    assert payment.amount == 8500
+
+
 @pytest.mark.parametrize("span", ["412345678901", "UTR 412345678901", "4123 4567 8901"])
 def test_upi_ref_normalisation(span):
     payment, _ = run(f"done, {span}.", (span, "UPI reference"))
@@ -228,3 +245,16 @@ def test_live_sie_extract_spec_example():
     assert payment.language == Language.HINGLISH
     sources = {e["label"]: e["source"] for e in payment.entities if e["label"] in ("amount", "invoice number")}
     assert sources == {"amount": "sie", "invoice number": "sie"}
+
+
+@pytest.mark.live
+def test_live_sie_extract_hindi_spoken_digit_invoice_ref():
+    settings = get_settings()
+    if not settings.sie_api_key:
+        pytest.skip("SIE_API_KEY not set")
+    from app.sie.client import make_client
+
+    extractor = SieExtractor(make_client(settings), settings.sie_extract_model)
+    payment = extractor.extract("मैंने invoice 2-2-4-1 के लिए 8,500 रुपये भीज दिये हैं।")
+    assert payment.invoice_ref == "INV-2241"
+    assert payment.amount == 8500
