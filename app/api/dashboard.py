@@ -1,6 +1,7 @@
 """Admin endpoints: statement upload, the spec 5.8 log table, and pending approvals. All need the admin token.
 
-GET /logs?token= sets the admin cookie, so a browser can then open the other admin pages without the token in the URL.
+A GET with `?token=` sets the admin cookie and redirects to the URL without it (app.api.auth), so a browser can then
+open the other admin pages without the token in the URL.
 """
 
 from __future__ import annotations
@@ -9,10 +10,10 @@ import json
 import logging
 from html import escape
 
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from app.api.auth import admin_guard, remember_admin
+from app.api.auth import admin_guard
 from app.domain import ApprovalStatus, InputType, LogRecord
 from app.pipeline import Pipeline
 from app.statement import parse_statement_report
@@ -22,9 +23,9 @@ logger = logging.getLogger(__name__)
 LOG_COLUMNS = list(LogRecord.model_fields)
 
 
-def admin_router(pipeline: Pipeline, *, admin_token: str, business_id: str) -> APIRouter:
+def admin_router(pipeline: Pipeline, *, admin_token: str, business_id: str, secure_cookie: bool = False) -> APIRouter:
     store = pipeline.store
-    router = APIRouter(dependencies=[Depends(admin_guard(admin_token))])
+    router = APIRouter(dependencies=[Depends(admin_guard(admin_token, secure_cookie=secure_cookie))])
 
     def expire() -> None:
         # Approvals only exist once rules do; before onboarding there is nothing to expire.
@@ -81,11 +82,8 @@ def admin_router(pipeline: Pipeline, *, admin_token: str, business_id: str) -> A
         return [r.model_dump(mode="json") for r in newest_first()]
 
     @router.get("/logs", response_class=HTMLResponse)
-    def logs_html(request: Request) -> HTMLResponse:
-        response = HTMLResponse(_logs_page([r.model_dump(mode="json") for r in newest_first()]))
-        if "token" in request.query_params:
-            remember_admin(response, admin_token)
-        return response
+    def logs_html() -> HTMLResponse:
+        return HTMLResponse(_logs_page([r.model_dump(mode="json") for r in newest_first()]))
 
     @router.get("/approvals")
     def approvals() -> list[dict]:

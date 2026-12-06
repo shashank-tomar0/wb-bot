@@ -156,6 +156,7 @@ def twilio_router(pipeline: Pipeline, settings: Settings) -> APIRouter:
                     match_candidate=approval.decision.invoice_id,
                     match_confidence=approval.match_confidence,
                     rule_applied=approval.decision.rule_applied,
+                    rule_reason=approval.decision.reason,
                     decision=approval.decision.action,
                     approval_status=ApprovalStatus.APPROVED,
                     approver=owner_id,

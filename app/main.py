@@ -138,8 +138,13 @@ def create_app(settings: Settings | None = None, *, deps: Deps | None = None, do
         }
 
     app.include_router(twilio_router(pipeline, settings))
-    app.include_router(admin_router(pipeline, admin_token=admin_token, business_id=settings.business_id))
-    app.include_router(onboarding_router(wired.store, admin_token=admin_token, business_id=settings.business_id))
+    admin = {
+        "admin_token": admin_token,
+        "business_id": settings.business_id,
+        "secure_cookie": settings.public_base_url.lower().startswith("https://"),
+    }
+    app.include_router(admin_router(pipeline, **admin))
+    app.include_router(onboarding_router(wired.store, **admin))
     return app
 
 
