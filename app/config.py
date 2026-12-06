@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     twilio_whatsapp_from: str = "whatsapp:+14155238886"
     twilio_approval_content_sid: str = ""
     public_base_url: str = ""
+    # "twilio": push messages through the REST API. "twilio_trial": the account may only reply to inbound messages, so
+    # every outgoing message is held in the store and returned as the TwiML reply to that phone's next message.
+    whatsapp_mode: str = "twilio"
 
     admin_token: SecretStr = SecretStr("")  # required for onboarding, statement upload and dashboard
 

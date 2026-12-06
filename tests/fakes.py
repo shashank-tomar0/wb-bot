@@ -74,6 +74,7 @@ class FakeStore:
         self.seen: set[str] = set()
         self.credits: dict[tuple[str, str], ExtractedPayment] = {}
         self.claims: dict[tuple[str, str], str] = {}
+        self.outbox: list[dict] = []
         self._ids = itertools.count(1)
 
     def get_rules(self, business_id):
@@ -143,6 +144,26 @@ class FakeStore:
         if key not in self.claims or (holder is not None and holder.status in dead):
             self.claims[key] = approval_id
         return self.claims[key] == approval_id
+
+    def enqueue_outbound(self, business_id, to, body, kind, approval_id=None):
+        self.outbox.append(
+            {
+                "business_id": business_id,
+                "to": to,
+                "body": body,
+                "kind": kind,
+                "approval_id": approval_id,
+                "created_at": None,
+            }
+        )
+
+    def take_outbound(self, business_id, to):
+        mine = [m for m in self.outbox if m["business_id"] == business_id and m["to"] == to]
+        self.outbox = [m for m in self.outbox if m not in mine]
+        return [m["body"] for m in mine]
+
+    def outbound(self, business_id, to=None):
+        return [m for m in self.outbox if m["business_id"] == business_id and (to is None or m["to"] == to)]
 
     def append_log(self, record):
         self.log.append(record)
