@@ -134,8 +134,12 @@ class FakeStore:
         return self.credits.get((business_id, upi_ref))
 
     def claim_payment_ref(self, business_id, payment_ref, approval_id):
-        owner = self.claims.setdefault((business_id, payment_ref), approval_id)
-        return owner == approval_id
+        key = (business_id, payment_ref)
+        holder = self.approvals.get(self.claims.get(key, ""))
+        dead = (ApprovalStatus.REJECTED, ApprovalStatus.NEEDS_INFO, ApprovalStatus.TIMED_OUT)
+        if key not in self.claims or (holder is not None and holder.status in dead):
+            self.claims[key] = approval_id
+        return self.claims[key] == approval_id
 
     def append_log(self, record):
         self.log.append(record)
