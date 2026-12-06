@@ -1,4 +1,7 @@
-"""Admin endpoints: statement upload, the spec 5.8 log table, and pending approvals. All need the admin token."""
+"""Admin endpoints: statement upload, the spec 5.8 log table, and pending approvals. All need the admin token.
+
+GET /logs?token= sets the admin cookie, so a browser can then open the other admin pages without the token in the URL.
+"""
 
 from __future__ import annotations
 
@@ -6,10 +9,10 @@ import json
 import logging
 from html import escape
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from app.api.auth import admin_guard
+from app.api.auth import ADMIN_COOKIE, admin_guard
 from app.domain import ApprovalStatus, InputType, LogRecord
 from app.pipeline import Pipeline
 from app.statement import parse_statement_report
@@ -78,8 +81,11 @@ def admin_router(pipeline: Pipeline, *, admin_token: str, business_id: str) -> A
         return [r.model_dump(mode="json") for r in newest_first()]
 
     @router.get("/logs", response_class=HTMLResponse)
-    def logs_html() -> HTMLResponse:
-        return HTMLResponse(_logs_page([r.model_dump(mode="json") for r in newest_first()]))
+    def logs_html(request: Request) -> HTMLResponse:
+        response = HTMLResponse(_logs_page([r.model_dump(mode="json") for r in newest_first()]))
+        if "token" in request.query_params:
+            response.set_cookie(ADMIN_COOKIE, admin_token, httponly=True, samesite="strict", path="/")
+        return response
 
     @router.get("/approvals")
     def approvals() -> list[dict]:
