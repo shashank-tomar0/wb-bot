@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     twilio_approval_content_sid: str = ""
     public_base_url: str = ""
 
+    admin_token: SecretStr = SecretStr("")  # required for onboarding, statement upload and dashboard
+
     business_id: str = "biz_001"
     owner_phone: str = ""
     database_path: str = "data/wb.sqlite3"
