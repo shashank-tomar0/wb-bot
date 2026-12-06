@@ -18,9 +18,10 @@ from fastapi import FastAPI
 
 from app.api.dashboard import admin_router
 from app.api.onboarding import onboarding_router
-from app.api.webhook import bare_phone, twilio_router
+from app.api.webhook import twilio_router
 from app.config import Settings, get_settings
 from app.domain import BusinessRules
+from app.phones import normalise_phone
 from app.pipeline import Pipeline
 from app.ports import InvoiceMatcher, Messenger, PaymentExtractor, Store, Transcriber
 from app.replies import Replies
@@ -83,19 +84,30 @@ def _production(settings: Settings, deps: Deps) -> Deps:
     )
 
 
+def owner_phone(settings: Settings) -> str:
+    """OWNER_PHONE as bare E.164, or "" when unset. Raises ValueError naming the setting when it is malformed."""
+    if not settings.owner_phone.strip():
+        return ""
+    try:
+        return normalise_phone(settings.owner_phone)
+    except ValueError as exc:
+        raise ValueError(f"OWNER_PHONE is invalid: {exc}. Use an international number like +919876543210.") from exc
+
+
 def seed_rules(store: Store, settings: Settings) -> None:
     """Default rules for the deployment's business, so the bot works before onboarding. Never overwrites."""
-    owner = bare_phone(settings.owner_phone)
     if store.get_rules(settings.business_id) is not None:
         return
-    if not owner:
+    if not settings.owner_phone:
         logger.warning("OWNER_PHONE is empty and no rules exist for %s; set them at /onboarding", settings.business_id)
         return
-    store.save_rules(BusinessRules(business_id=settings.business_id, owner_phone=owner))
+    store.save_rules(BusinessRules(business_id=settings.business_id, owner_phone=settings.owner_phone))
 
 
-def create_app(settings: Settings | None = None, *, deps: Deps | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, deps: Deps | None = None, docs: bool = False) -> FastAPI:
+    """`docs=True` serves /docs, /redoc and /openapi.json; production keeps them off."""
     settings = settings or get_settings()
+    settings = settings.model_copy(update={"owner_phone": owner_phone(settings)})
     wired = _production(settings, deps or Deps())
     pipeline = Pipeline(
         store=wired.store,
@@ -114,7 +126,8 @@ def create_app(settings: Settings | None = None, *, deps: Deps | None = None) ->
         seed_rules(wired.store, settings)
         yield
 
-    app = FastAPI(title="wb-bot", lifespan=lifespan)
+    urls = {} if docs else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    app = FastAPI(title="wb-bot", lifespan=lifespan, **urls)
 
     @app.get("/healthz")
     def healthz() -> dict:
