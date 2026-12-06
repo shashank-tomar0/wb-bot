@@ -13,6 +13,7 @@ from app.domain import (
     Invoice,
     InvoiceStatus,
     Language,
+    Tone,
 )
 from app.pipeline import Pipeline
 from tests.fakes import (
@@ -133,7 +134,7 @@ class World:
         return request["approval_id"]
 
     def status(self, approval_id) -> ApprovalStatus:
-        return self.store.get_approval(approval_id)["status"]
+        return self.store.get_approval(approval_id).status
 
     def steps(self) -> list[str]:
         return [r.step for r in self.store.logs(BIZ)]
@@ -153,13 +154,13 @@ def test_case1_hindi_text_waits_for_owner_then_confirms_in_hindi():
     assert_untouched(w)
     [request] = w.approval_requests()
     assert request["to"] == OWNER
-    assert w.texts_to(CUSTOMER) == ["[hi] acknowledge"]
+    assert w.texts_to(CUSTOMER) == ["[hi] checking"]
 
     w.pipeline.handle_owner_reply(OWNER, request["approval_id"], ApprovalStatus.APPROVED)
 
     assert w.invoice().status == InvoiceStatus.PAID
     assert w.invoice().amount_paid == 15000
-    assert w.texts_to(CUSTOMER) == ["[hi] acknowledge", "[hi] mark_paid"]
+    assert w.texts_to(CUSTOMER) == ["[hi] checking", "[hi] mark_paid"]
     assert w.status(request["approval_id"]) == ApprovalStatus.APPROVED
 
 
@@ -183,7 +184,7 @@ def test_case2_voice_note_is_transcribed_before_extraction():
     )
 
     assert w.extractor.calls == [transcript]
-    assert w.texts_to(CUSTOMER) == ["[hinglish] acknowledge"]
+    assert w.texts_to(CUSTOMER) == ["[hinglish] checking"]
     assert len(w.approval_requests()) == 1
     assert_untouched(w)
     transcribe_log = next(r for r in w.store.logs(BIZ) if r.step == "transcribe")
@@ -196,7 +197,7 @@ def test_case3_upi_reference_message_is_matched_and_routed_to_owner():
 
     w.customer_says("UPI ref 412345678901", input_type=InputType.UPI_REF)
 
-    assert w.texts_to(CUSTOMER) == ["[en] acknowledge"]
+    assert w.texts_to(CUSTOMER) == ["[en] checking"]
     match_log = next(r for r in w.store.logs(BIZ) if r.step == "match")
     assert match_log.input_type == InputType.UPI_REF
     assert match_log.match_candidate == "INV-2234"
@@ -235,7 +236,7 @@ def test_case4_ambiguous_payer_asks_customer_and_does_not_guess():
 
     w.customer_says("Rajesh ne 8000 bheja")
 
-    assert w.texts_to(CUSTOMER) == ["[hi] ask_clarification"]
+    assert w.texts_to(CUSTOMER) == ["[hi] ask_clarification INV-2234,INV-2235"]
     assert w.approval_requests() == []
     assert w.store.pending_approvals(BIZ) == []
     assert_untouched(w)
@@ -256,7 +257,7 @@ def test_case5_partial_payment_is_held_for_owner_and_reject_leaves_invoice_open(
 
     assert_untouched(w)
     assert w.status(approval_id) == ApprovalStatus.REJECTED
-    assert w.texts_to(CUSTOMER) == ["[hi] acknowledge"]
+    assert w.texts_to(CUSTOMER) == ["[hi] checking"]
     held = w.store.logs(BIZ)[-1]
     assert held.step == "approval_held"
     assert held.approval_status == ApprovalStatus.REJECTED
@@ -294,7 +295,7 @@ def test_approve_from_non_owner_is_refused_and_logged():
 
     assert_untouched(w)
     assert w.status(approval_id) == ApprovalStatus.PENDING
-    assert w.texts_to(CUSTOMER) == ["[hi] acknowledge"]
+    assert w.texts_to(CUSTOMER) == ["[hi] checking"]
     refused = w.store.logs(BIZ)[-1]
     assert refused.step == "owner_reply_refused"
     assert refused.approver == CUSTOMER
@@ -330,7 +331,126 @@ def test_double_approve_applies_payment_once():
 
     assert w.invoice().amount_paid == 10000
     assert len(w.messenger.sent) == sent_before
-    assert len(w.store.logs(BIZ)) == logs_before
+    assert w.steps()[logs_before:] == ["approval_not_pending"]
+
+
+class RacyStore(FakeStore):
+    """Another worker resolves the approval between our read and our resolve_approval call."""
+
+    def resolve_approval(self, approval_id, status, approver) -> bool:
+        super().resolve_approval(approval_id, ApprovalStatus.APPROVED, "other-worker")
+        return False
+
+
+def test_concurrent_approve_that_loses_resolve_applies_nothing():
+    w = World(MARK_PAID)
+    racy = RacyStore()
+    racy.rules, racy.invoices = w.store.rules, w.store.invoices
+    w.store = racy
+    w.pipeline = w.make_pipeline(MARK_PAID)
+    w.customer_says()
+    approval_id = w.only_approval_id()
+    sent_before = len(w.messenger.sent)
+
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+
+    assert_untouched(w)
+    assert len(w.messenger.sent) == sent_before
+    assert w.steps()[-1] == "approval_not_pending"
+    assert "payment_applied" not in w.steps()
+
+
+def test_approval_is_stored_with_everything_needed_after_restart():
+    w = World(MARK_PAID, payment=ExtractedPayment(amount=15000, upi_ref="412345678901", language=Language.ENGLISH))
+    w.customer_says("UPI ref 412345678901", input_type=InputType.UPI_REF)
+
+    record = w.store.get_approval(w.only_approval_id())
+
+    assert record.requested_at == T0
+    assert record.customer_phone == CUSTOMER
+    assert record.language == Language.ENGLISH
+    assert record.input_type == InputType.UPI_REF
+    assert record.extracted_fields["upi_ref"] == "412345678901"
+    assert record.match_confidence == 0.93
+    assert record.decision == MARK_PAID
+
+
+def test_statement_row_approval_has_no_customer_phone():
+    w = World(MARK_PAID)
+    w.pipeline.handle_statement(BIZ, [ExtractedPayment(amount=15000, upi_ref="412345678901")])
+
+    record = w.store.get_approval(w.only_approval_id())
+
+    assert record.customer_phone is None
+    assert record.input_type == InputType.STATEMENT_ROW
+
+
+def test_approve_after_restart_executes_and_logs_original_fields():
+    w = World(MARK_PAID, payment=ExtractedPayment(amount=15000, upi_ref="412345678901", language=Language.ENGLISH))
+    w.customer_says("UPI ref 412345678901", input_type=InputType.UPI_REF)
+    approval_id = w.only_approval_id()
+
+    restarted = w.make_pipeline(MARK_PAID)
+    restarted.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+
+    assert w.invoice().status == InvoiceStatus.PAID
+    assert w.texts_to(CUSTOMER)[-1] == "[en] mark_paid"
+    applied = next(r for r in w.store.logs(BIZ) if r.step == "payment_applied")
+    assert applied.input_type == InputType.UPI_REF
+    assert applied.extracted_fields["upi_ref"] == "412345678901"
+    assert applied.match_confidence == 0.93
+    assert (applied.match_candidate, applied.customer_id) == ("INV-2234", CUSTOMER)
+    assert (applied.input_language, applied.rule_applied) == (Language.ENGLISH, "exact_match_close")
+
+
+def test_timeout_survives_restart():
+    w = World(MARK_PAID)
+    w.customer_says()
+    approval_id = w.only_approval_id()
+
+    w.clock.now = T0 + timedelta(minutes=60)
+    w.make_pipeline(MARK_PAID).expire_approvals(BIZ)
+
+    assert w.status(approval_id) == ApprovalStatus.TIMED_OUT
+    held = w.store.logs(BIZ)[-1]
+    assert (held.step, held.approval_status, held.input_type) == ("approval_held", ApprovalStatus.TIMED_OUT, "text")
+    assert held.match_confidence == 0.93
+
+
+class RecordingReplies(FakeReplyWriter):
+    def __init__(self):
+        self.calls: list[tuple] = []
+
+    def customer_reply(self, decision, language, invoice, candidates=None):
+        self.calls.append((decision, invoice, candidates))
+        return super().customer_reply(decision, language, invoice, candidates)
+
+
+def test_clarification_never_acts_on_guessed_invoice_id():
+    guessed = ASK.model_copy(update={"invoice_id": "INV-2234", "requires_approval": True})
+    w = World(guessed, scores={"INV-2234": 0.52, "INV-2235": 0.5}, confident=False)
+    w.pipeline.replies = replies = RecordingReplies()
+
+    w.customer_says("Rajesh ne 8000 bheja")
+
+    assert w.approval_requests() == []
+    assert w.store.pending_approvals(BIZ) == []
+    assert_untouched(w)
+    [(_, invoice, candidates)] = replies.calls
+    assert invoice is None
+    assert candidates == ["INV-2234", "INV-2235"]
+
+
+def test_paid_confirmation_carries_no_reminder_tone():
+    w = World(MARK_PAID.model_copy(update={"reminder_tone": Tone.ESCALATED}))
+    w.pipeline.replies = replies = RecordingReplies()
+    w.customer_says()
+
+    w.pipeline.handle_owner_reply(OWNER, w.only_approval_id(), ApprovalStatus.APPROVED)
+
+    [(decision, _, _)] = replies.calls
+    assert decision.action == Action.MARK_PAID
+    assert decision.reminder_tone is None
 
 
 def test_approve_after_reject_is_ignored():
@@ -365,7 +485,7 @@ def test_confirmation_uses_language_stored_on_the_approval():
     fresh.handle_owner_reply(OWNER, hindi_approval, ApprovalStatus.APPROVED)
 
     assert w.texts_to(CUSTOMER)[-1] == "[hi] mark_paid"
-    assert w.texts_to(OTHER_CUSTOMER) == ["[en] acknowledge"]
+    assert w.texts_to(OTHER_CUSTOMER) == ["[en] checking"]
 
 
 def test_pending_approval_times_out_and_later_approve_is_ignored():
@@ -429,7 +549,7 @@ def test_every_step_is_logged_with_spec_fields():
     assert (decide.match_candidate, decide.match_confidence) == ("INV-2234", 0.93)
     assert (decide.rule_applied, decide.decision) == ("exact_match_close", Action.MARK_PAID)
     assert [r.approval_status for r in logs[3:]] == [ApprovalStatus.PENDING] * 2 + [ApprovalStatus.APPROVED] * 2
-    assert logs[4].final_message_sent == "[hi] acknowledge"
+    assert logs[4].final_message_sent == "[hi] checking"
     assert logs[5].approver == OWNER
     assert logs[6].final_message_sent == "[hi] mark_paid"
 
