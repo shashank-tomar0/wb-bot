@@ -1,3 +1,5 @@
+import html
+import re
 from datetime import date
 from pathlib import Path
 
@@ -10,6 +12,8 @@ from app.domain import BusinessRules, Invoice, InvoiceStatus
 from tests.fakes import FakeStore
 
 BIZ = "biz_test"
+TOKEN = "s3cret-admin"
+AUTH = {"X-Admin-Token": TOKEN}
 FIXTURE = Path(__file__).parent / "fixtures" / "invoices.csv"
 HEADER = "invoice_id,customer_name,customer_phone,amount_due,due_date,credit_term_days\n"
 
@@ -28,16 +32,97 @@ def store():
     return FakeStore()
 
 
+def make_client(store, admin_token: str = TOKEN, headers: dict | None = None) -> TestClient:
+    app = FastAPI()
+    app.include_router(onboarding_router(store, admin_token=admin_token, business_id=BIZ))
+    return TestClient(app, headers=headers)
+
+
 @pytest.fixture
 def client(store):
-    app = FastAPI()
-    app.include_router(onboarding_router(store, business_id=BIZ))
-    return TestClient(app)
+    return make_client(store, headers=AUTH)
+
+
+@pytest.fixture
+def anon(store):
+    return make_client(store)
 
 
 def upload(client, content: str | bytes, name: str = "invoices.csv"):
     data = content.encode() if isinstance(content, str) else content
     return client.post("/onboarding/invoices", files={"file": (name, data, "text/csv")})
+
+
+# --- admin token -----------------------------------------------------------------------------------------------------
+
+ROUTES = [
+    ("get", "/onboarding", {}),
+    ("post", "/onboarding/rules", {"data": VALID_RULES}),
+    ("post", "/onboarding/invoices", {"files": {"file": ("i.csv", b"x", "text/csv")}}),
+]
+
+
+@pytest.mark.parametrize("method,path,kwargs", ROUTES)
+def test_missing_token_is_401(anon, method, path, kwargs):
+    assert getattr(anon, method)(path, **kwargs).status_code == 401
+
+
+@pytest.mark.parametrize("method,path,kwargs", ROUTES)
+@pytest.mark.parametrize("how", ["header", "query"])
+def test_wrong_token_is_401(anon, method, path, kwargs, how):
+    if how == "header":
+        r = getattr(anon, method)(path, headers={"X-Admin-Token": "wrong"}, **kwargs)
+    else:
+        r = getattr(anon, method)(path, params={"token": "wrong"}, **kwargs)
+    assert r.status_code == 401
+
+
+@pytest.mark.parametrize("method,path,kwargs", ROUTES)
+@pytest.mark.parametrize("sent", [{}, {"X-Admin-Token": ""}])
+def test_empty_configured_token_is_503(store, method, path, kwargs, sent):
+    c = make_client(store, admin_token="")
+    assert getattr(c, method)(path, headers=sent, **kwargs).status_code == 503
+
+
+def test_correct_token_in_header_or_query_is_200(anon):
+    assert anon.get("/onboarding", headers=AUTH).status_code == 200
+    assert anon.get("/onboarding", params={"token": TOKEN}).status_code == 200
+
+
+def test_rejected_rules_post_does_not_change_owner_phone(anon, store):
+    store.save_rules(BusinessRules(business_id=BIZ, owner_phone="+911111111111"))
+    r = anon.post("/onboarding/rules", data={**VALID_RULES, "owner_phone": "+912222222222"})
+    assert r.status_code == 401
+    r = anon.post("/onboarding/rules", params={"token": "wrong"}, data={**VALID_RULES, "owner_phone": "+912222222222"})
+    assert r.status_code == 401
+    assert store.get_rules(BIZ).owner_phone == "+911111111111"
+
+
+def test_rejected_invoice_upload_saves_nothing(anon, store):
+    r = anon.post("/onboarding/invoices", files={"file": ("i.csv", FIXTURE.read_bytes(), "text/csv")})
+    assert r.status_code == 401
+    assert store.invoices == {}
+
+
+def test_browser_flow_carries_token_in_form_actions(anon, store):
+    """A browser opens /onboarding?token=... and submits the forms without setting any header."""
+    page = anon.get("/onboarding", params={"token": "a&b"}).text  # wrong token: still 401
+    assert "a&b" not in page
+    page = anon.get("/onboarding", params={"token": TOKEN}).text
+    actions = re.findall(r'action="([^"]+)"', page)
+    assert actions == [f"/onboarding/rules?token={TOKEN}", f"/onboarding/invoices?token={TOKEN}"]
+    rules_url, invoices_url = (html.unescape(a) for a in actions)
+    assert anon.post(rules_url, data=VALID_RULES).status_code == 200
+    assert store.get_rules(BIZ).owner_phone == "+919999900000"
+    r = anon.post(invoices_url, files={"file": ("i.csv", FIXTURE.read_bytes(), "text/csv")})
+    assert r.status_code == 200
+    assert re.findall(r'action="([^"]+)"', r.text) == actions  # result page keeps the token too
+
+
+def test_token_in_form_action_is_url_encoded(store):
+    c = make_client(store, admin_token="a&b c/<x>")
+    page = c.get("/onboarding", params={"token": "a&b c/<x>"}).text
+    assert 'action="/onboarding/rules?token=a%26b+c%2F%3Cx%3E"' in page
 
 
 # --- GET /onboarding -------------------------------------------------------------------------------------------------
@@ -292,3 +377,49 @@ def test_reupload_keeps_payments_already_recorded(client, store):
     inv = store.get_invoice(BIZ, "INV-2234")
     assert inv.amount_paid == 5000
     assert inv.status == InvoiceStatus.PARTIAL
+
+
+def test_reupload_with_amount_due_below_amount_paid_is_rejected(client, store):
+    upload(client, FIXTURE.read_bytes())
+    store.apply_payment(BIZ, "INV-2234", 12000)
+    csv = HEADER + "INV-2236,Gupta Kirana,,3000,2026-12-31,15\nINV-2234,Rajesh Traders,,10000,2026-11-20,30\n"
+    r = upload(client, csv)
+    assert r.status_code == 400
+    assert "row 3" in r.text
+    assert "10000" in r.text and "12000" in r.text
+    inv = store.get_invoice(BIZ, "INV-2234")
+    assert (inv.amount_due, inv.amount_paid, inv.status) == (15000, 12000, InvoiceStatus.PARTIAL)
+    assert store.get_invoice(BIZ, "INV-2236").amount_due == 2499.50  # whole upload rejected
+
+
+def test_reupload_lowering_amount_due_to_amount_paid_does_not_close_invoice(client, store):
+    upload(client, FIXTURE.read_bytes())
+    store.apply_payment(BIZ, "INV-2234", 12000)
+    r = upload(client, HEADER + "INV-2234,Rajesh Traders,,12000,2026-11-20,30\n")
+    assert r.status_code == 400
+    assert "row 2" in r.text
+    assert store.get_invoice(BIZ, "INV-2234").status == InvoiceStatus.PARTIAL
+
+
+def test_reupload_of_fully_paid_invoice_with_same_amount_stays_paid(client, store):
+    upload(client, FIXTURE.read_bytes())
+    store.apply_payment(BIZ, "INV-2234", 15000)
+    assert upload(client, FIXTURE.read_bytes()).status_code == 200
+    inv = store.get_invoice(BIZ, "INV-2234")
+    assert (inv.amount_paid, inv.status) == (15000, InvoiceStatus.PAID)
+
+
+def test_reupload_raising_amount_due_reopens_as_partial(client, store):
+    upload(client, FIXTURE.read_bytes())
+    store.apply_payment(BIZ, "INV-2234", 15000)
+    assert upload(client, HEADER + "INV-2234,Rajesh Traders,,20000,2026-11-20,30\n").status_code == 200
+    inv = store.get_invoice(BIZ, "INV-2234")
+    assert (inv.amount_due, inv.amount_paid, inv.status) == (20000, 15000, InvoiceStatus.PARTIAL)
+
+
+def test_overpayment_error_shows_exact_large_amounts(client, store):
+    upload(client, HEADER + "INV-1,A,,1234567.50,2026-11-20,30\n")
+    store.apply_payment(BIZ, "INV-1", 1200000.25)
+    r = upload(client, HEADER + "INV-1,A,,1100000,2026-11-20,30\n")
+    assert r.status_code == 400
+    assert "1100000" in r.text and "1200000.25" in r.text

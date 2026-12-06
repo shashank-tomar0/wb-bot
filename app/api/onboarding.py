@@ -7,13 +7,15 @@ fields: BusinessRules hardcodes them to True, and the form only states that.
 from __future__ import annotations
 
 import csv
+import hmac
 import io
 import math
 import re
 from datetime import date, datetime
 from html import escape
+from urllib.parse import urlencode
 
-from fastapi import APIRouter, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse
 
 from app.config import get_settings
@@ -36,32 +38,54 @@ class _Invalid(ValueError):
     pass
 
 
-def onboarding_router(store: Store, business_id: str | None = None) -> APIRouter:
-    """`business_id` defaults to Settings.business_id (single business per deployment)."""
+def onboarding_router(store: Store, *, admin_token: str, business_id: str | None = None) -> APIRouter:
+    """Every route needs `admin_token` (WB-11 admin endpoints) as header `X-Admin-Token` or query `?token=`.
+
+    An empty `admin_token` refuses every route with 503. The app passes `settings.admin_token.get_secret_value()`.
+    `business_id` defaults to Settings.business_id (single business per deployment).
+    """
     biz = business_id or get_settings().business_id
-    router = APIRouter()
+
+    def require_admin(request: Request) -> None:
+        if not admin_token:
+            raise HTTPException(status_code=503, detail="admin token is not configured")
+        sent = request.headers.get("x-admin-token") or request.query_params.get("token") or ""
+        if not hmac.compare_digest(sent.encode(), admin_token.encode()):
+            raise HTTPException(status_code=401, detail="invalid admin token")
+
+    router = APIRouter(dependencies=[Depends(require_admin)])
+
+    def page(values: dict[str, str], **kwargs) -> str:
+        # Browsers cannot set headers on a form POST, so the token rides in each form's action URL.
+        return _page(values, query="?" + urlencode({"token": admin_token}), **kwargs)
 
     @router.get("/onboarding", response_class=HTMLResponse)
     def form() -> HTMLResponse:
-        return HTMLResponse(_page(_form_values(store.get_rules(biz))))
+        return HTMLResponse(page(_form_values(store.get_rules(biz))))
 
     @router.post("/onboarding/rules", response_class=HTMLResponse)
     async def save_rules(request: Request) -> HTMLResponse:
         submitted = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
         rules, errors = _parse_rules(biz, submitted)
         if errors:
-            return HTMLResponse(_page(_submitted_values(submitted), rule_errors=errors), status_code=400)
+            return HTMLResponse(page(_submitted_values(submitted), rule_errors=errors), status_code=400)
         store.save_rules(rules)
-        return HTMLResponse(_page(_form_values(rules), notice="Rules saved."))
+        return HTMLResponse(page(_form_values(rules), notice="Rules saved."))
 
     @router.post("/onboarding/invoices", response_class=HTMLResponse)
     async def upload_invoices(file: UploadFile) -> HTMLResponse:
         current = _form_values(store.get_rules(biz))
-        invoices, errors = _parse_invoices(await file.read())
+        rows, errors = _parse_invoices(await file.read())
+        invoices: list[Invoice] = []
+        for row_no, uploaded in rows:
+            try:
+                invoices.append(_keep_payments(store.get_invoice(biz, uploaded.invoice_id), uploaded))
+            except _Invalid as exc:
+                errors.append(f"row {row_no}: {exc}")
         if errors:
-            return HTMLResponse(_page(current, invoice_errors=errors), status_code=400)
-        store.upsert_invoices(biz, [_keep_payments(store.get_invoice(biz, inv.invoice_id), inv) for inv in invoices])
-        return HTMLResponse(_page(current, notice=f"Uploaded {len(invoices)} invoices."))
+            return HTMLResponse(page(current, invoice_errors=errors), status_code=400)
+        store.upsert_invoices(biz, invoices)
+        return HTMLResponse(page(current, notice=f"Uploaded {len(invoices)} invoices."))
 
     return router
 
@@ -128,7 +152,8 @@ def _positive_int(raw: str) -> int:
 # --- invoices -------------------------------------------------------------------------------------------------------
 
 
-def _parse_invoices(data: bytes) -> tuple[list[Invoice], list[str]]:
+def _parse_invoices(data: bytes) -> tuple[list[tuple[int, Invoice]], list[str]]:
+    """Returns (row number, invoice) pairs, or errors. Errors mean the whole file is rejected."""
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -142,7 +167,7 @@ def _parse_invoices(data: bytes) -> tuple[list[Invoice], list[str]]:
     if missing:
         return [], [f"missing column(s): {', '.join(missing)}"]
 
-    invoices: list[Invoice] = []
+    invoices: list[tuple[int, Invoice]] = []
     errors: list[str] = []
     seen: set[str] = set()
     for cells in reader:
@@ -173,7 +198,7 @@ def _parse_invoices(data: bytes) -> tuple[list[Invoice], list[str]]:
             errors.extend(f"row {row_no}: {e}" for e in row_errors)
             continue
         seen.add(values["invoice_id"])
-        invoices.append(Invoice(**values))
+        invoices.append((row_no, Invoice(**values)))
 
     if not errors and not invoices:
         errors.append("file has no invoice rows")
@@ -209,12 +234,32 @@ def _non_negative_int(raw: str) -> int:
 
 
 def _keep_payments(existing: Invoice | None, uploaded: Invoice) -> Invoice:
-    """Re-uploading the invoice list must not wipe payments already recorded against an invoice."""
+    """Re-uploading the invoice list must not wipe payments already recorded against an invoice.
+
+    An upload must never close an invoice (closing needs owner approval, spec 5.1) or hide an overpayment, so a new
+    amount_due below amount_paid, or one that would newly reach amount_paid, raises _Invalid.
+    """
     if existing is None or existing.amount_paid == 0:
         return uploaded
-    paid = existing.amount_paid
-    status = InvoiceStatus.PAID if round(paid, 2) >= round(uploaded.amount_due, 2) else InvoiceStatus.PARTIAL
-    return uploaded.model_copy(update={"amount_paid": paid, "status": status})
+    paid = round(existing.amount_paid, 2)
+    due = round(uploaded.amount_due, 2)
+    if due < paid:
+        raise _Invalid(
+            f"invoice {uploaded.invoice_id}: amount_due {_money(due)} is below the {_money(paid)} already paid; "
+            "an overpayment needs owner review, not a re-upload"
+        )
+    if due == paid and existing.status != InvoiceStatus.PAID:
+        raise _Invalid(
+            f"invoice {uploaded.invoice_id}: amount_due {_money(due)} equals the {_money(paid)} already paid, "
+            "which would close the invoice; closing needs owner approval"
+        )
+    status = InvoiceStatus.PAID if due == paid else InvoiceStatus.PARTIAL
+    return uploaded.model_copy(update={"amount_paid": existing.amount_paid, "status": status})
+
+
+def _money(amount: float) -> str:
+    text = f"{amount:.2f}"
+    return text.removesuffix(".00")
 
 
 # --- HTML -----------------------------------------------------------------------------------------------------------
@@ -249,7 +294,10 @@ def _page(
     rule_errors: list[str] | None = None,
     invoice_errors: list[str] | None = None,
     notice: str = "",
+    query: str = "",
 ) -> str:
+    """`query` is appended to each form action (carries the admin token); it is HTML-escaped here."""
+    q = escape(query, quote=True)
     v = {k: escape(s, quote=True) for k, s in values.items()}
     checked = " checked" if values.get("auto_confirm_exact_match") else ""
     notice_html = f'<p class="notice">{escape(notice)}</p>' if notice else ""
@@ -261,7 +309,7 @@ def _page(
 {notice_html}
 <h2>Business rules</h2>
 {_error_list(rule_errors or [])}
-<form method="post" action="/onboarding/rules">
+<form method="post" action="/onboarding/rules{q}">
 <p><label>Owner WhatsApp number <input name="owner_phone" value="{v["owner_phone"]}"
  placeholder="+919876543210" required></label></p>
 <p><label><input type="checkbox" name="auto_confirm_exact_match"{checked}>
@@ -280,7 +328,7 @@ def _page(
 </form>
 <h2>Invoices</h2>
 {_error_list(invoice_errors or [])}
-<form method="post" action="/onboarding/invoices" enctype="multipart/form-data">
+<form method="post" action="/onboarding/invoices{q}" enctype="multipart/form-data">
 <p>CSV columns: {escape(columns)} (customer_phone optional). Dates as YYYY-MM-DD or DD/MM/YYYY.
  The whole file is rejected if any row is invalid.</p>
 <p><input type="file" name="file" accept=".csv,text/csv" required></p>
