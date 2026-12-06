@@ -1,3 +1,4 @@
+import inspect
 import re
 from datetime import date
 
@@ -5,7 +6,7 @@ import pytest
 
 from app import ports
 from app.domain import Action, Decision, ExtractedPayment, Invoice, InvoiceStatus, Language, Tone
-from app.replies import Replies, format_inr
+from app.replies import TEMPLATES, TONE_LINE, Replies, format_inr
 
 DEVANAGARI = re.compile(r"[\u0900-\u097F]")
 REPLIES = Replies()
@@ -64,9 +65,20 @@ def test_amounts_use_indian_grouping(amount, expected):
     assert format_inr(amount) == expected
 
 
-def test_replies_satisfies_reply_writer_port():
-    wanted = {m for m in vars(ports.ReplyWriter) if not m.startswith("_")}
-    assert wanted <= set(dir(Replies))
+PORT_METHODS = [m for m, f in vars(ports.ReplyWriter).items() if not m.startswith("_") and callable(f)]
+
+
+def test_reply_writer_port_has_methods_to_check():
+    assert set(PORT_METHODS) == {"customer_reply", "pending_acknowledgement", "owner_approval_prompt"}
+
+
+@pytest.mark.parametrize("method", PORT_METHODS)
+def test_replies_matches_reply_writer_signature(method):
+    """Same parameter names, order, kinds and defaults as the Protocol, so keyword and positional calls both work."""
+    assert hasattr(Replies, method)
+    want = inspect.signature(getattr(ports.ReplyWriter, method)).parameters.values()
+    got = inspect.signature(getattr(Replies, method)).parameters.values()
+    assert [(p.name, p.kind, p.default) for p in got] == [(p.name, p.kind, p.default) for p in want]
 
 
 @pytest.mark.parametrize("tone", [None, *Tone])
@@ -140,6 +152,14 @@ def test_partial_reply_wording_changes_with_tone(language):
     assert len(texts) == len(Tone)
 
 
+@pytest.mark.parametrize("language", list(Language))
+def test_mark_paid_text_never_depends_on_tone(language):
+    texts = {render(Action.MARK_PAID, language, tone) for tone in [None, *Tone]}
+    assert len(texts) == 1
+    (text,) = texts
+    assert not [line for line in TONE_LINE[language].values() if line in text]
+
+
 def test_missing_tone_reads_as_friendly():
     assert render(Action.MARK_PARTIAL, Language.ENGLISH, None) == render(
         Action.MARK_PARTIAL, Language.ENGLISH, Tone.FRIENDLY
@@ -210,3 +230,23 @@ def test_owner_prompt_without_invoice_falls_back_to_payment_details():
     assert "Gupta" in text
     assert "₹42,000" in text
     assert "None" not in text
+
+
+# A shopkeeper writing to a customer keeps one polite register: "dijiye", not a mix with the curt "dein" / "dें".
+CURT = {
+    Language.HINDI: re.compile(r"(?<!\S)(?:दें|करें)(?=[\s।,?!]|$)"),
+    Language.HINGLISH: re.compile(r"\b(?:dein|karen)\b", re.I),
+}
+
+
+@pytest.mark.parametrize("language", [Language.HINDI, Language.HINGLISH])
+def test_customer_templates_use_one_polite_register(language):
+    lines = [t for t in TEMPLATES[language].values()] + list(TONE_LINE[language].values())
+    assert not [t for t in lines if CURT[language].search(t)]
+
+
+def test_hindi_uses_everyday_words_not_formal_ones():
+    """Words a Delhi shopkeeper would not type to a customer."""
+    stiff = ["भुगतान", "राशि", "नियत", "अंतिम"]
+    lines = [*TEMPLATES[Language.HINDI].values(), *TONE_LINE[Language.HINDI].values()]
+    assert not [(w, t) for t in lines for w in stiff if w in t]

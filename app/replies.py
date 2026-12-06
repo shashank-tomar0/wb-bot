@@ -28,7 +28,7 @@ GREETING = {
 # How a received payment is named, with and without a known amount.
 PAYMENT = {
     Language.ENGLISH: ("{amount}", "your payment"),
-    Language.HINDI: ("{amount} का भुगतान", "आपका भुगतान"),
+    Language.HINDI: ("{amount} का पेमेंट", "आपका पेमेंट"),
     Language.HINGLISH: ("{amount} ka payment", "aapka payment"),
 }
 
@@ -50,15 +50,15 @@ TEMPLATES = {
     },
     Language.HINDI: {
         Action.MARK_PAID: "{greet} बिल {inv} के लिए {payment} मिल गया है। "
-        "यह बिल अब पूरा चुकता हो गया है और बंद कर दिया गया है। धन्यवाद!",
+        "इस बिल का पूरा हिसाब चुकता हो गया है और बिल बंद कर दिया गया है। धन्यवाद!",
         Action.MARK_PARTIAL: "{greet} बिल {inv} के लिए {payment} मिल गया है। इस बिल पर अभी {balance} बाकी है। {tone}",
         Action.ASK_CLARIFICATION: "{greet} {payment} मिल गया है, धन्यवाद। "
-        "आपके नाम पर एक से ज़्यादा बिल बाकी हैं ({ids})। कृपया बताइए यह भुगतान किस बिल के लिए है?",
+        "आपके नाम पर एक से ज़्यादा बिल बाकी हैं ({ids})। कृपया बताइए यह पेमेंट किस बिल का है?",
         "ask_no_candidates": "{greet} {payment} मिल गया है, धन्यवाद। "
-        "कृपया बिल नंबर बता दीजिए ताकि हम सही बिल में एंट्री कर सकें।",
+        "कृपया बिल नंबर बता दीजिए, ताकि हम सही बिल में एंट्री कर सकें।",
         Action.FLAG_MISMATCH: "{greet} {payment} मिल गया है, धन्यवाद। "
-        "यह राशि हमारे रिकॉर्ड से मेल नहीं खा रही, इसलिए हम इसे जाँच रहे हैं। जल्द ही आपको बताते हैं।",
-        Action.ACKNOWLEDGE: "{greet} आपका मैसेज मिल गया है, धन्यवाद। हम जानकारी जाँच रहे हैं और जल्द ही आपको कन्फ़र्म कर देंगे।",
+        "यह रकम हमारे हिसाब से मेल नहीं खा रही, इसलिए हम इसकी जाँच कर रहे हैं। जल्द ही आपको बताएँगे।",
+        Action.ACKNOWLEDGE: "{greet} आपका मैसेज मिल गया है, धन्यवाद। हम डिटेल की जाँच कर रहे हैं और जल्द ही कन्फ़र्म कर देंगे।",
     },
     Language.HINGLISH: {
         Action.MARK_PAID: "{greet} bill {inv} ke liye {payment} mil gaya hai. "
@@ -66,13 +66,13 @@ TEMPLATES = {
         Action.MARK_PARTIAL: "{greet} bill {inv} ke liye {payment} mil gaya hai. "
         "Is bill par abhi {balance} baaki hai. {tone}",
         Action.ASK_CLARIFICATION: "{greet} {payment} mil gaya hai, dhanyavaad. "
-        "Aapke naam par ek se zyada bill open hain ({ids}). Kripya bataiye yeh payment kis bill ke liye hai?",
+        "Aapke naam par ek se zyada bill open hain ({ids}). Kripya bataiye yeh payment kis bill ka hai?",
         "ask_no_candidates": "{greet} {payment} mil gaya hai, dhanyavaad. "
-        "Kripya bill number bata dijiye taaki hum sahi bill mein entry kar sakein.",
+        "Kripya bill number bata dijiye, taaki hum sahi bill mein entry kar sakein.",
         Action.FLAG_MISMATCH: "{greet} {payment} mil gaya hai, dhanyavaad. "
-        "Amount hamare records se match nahi ho raha, isliye hum ise check kar rahe hain. Jaldi hi aapko batate hain.",
+        "Amount hamare hisaab se match nahi ho raha, isliye hum ise check kar rahe hain. Jaldi hi aapko batayenge.",
         Action.ACKNOWLEDGE: "{greet} aapka message mil gaya hai, dhanyavaad. "
-        "Hum details check kar rahe hain aur jaldi confirm karte hain.",
+        "Hum details check kar rahe hain aur jaldi hi confirm kar denge.",
     },
 }
 
@@ -85,16 +85,17 @@ TONE_LINE = {
         Tone.FINAL: "This is a final reminder. Please clear the balance immediately to avoid any further action.",
     },
     Language.HINDI: {
-        Tone.FRIENDLY: "सुविधा अनुसार बाकी राशि जमा कर दीजिए। धन्यवाद!",
-        Tone.FIRM: "कृपया बाकी राशि नियत तारीख तक जमा कर दें।",
-        Tone.ESCALATED: "यह राशि अब बकाया हो चुकी है, कृपया जल्द से जल्द भुगतान करें।",
-        Tone.FINAL: "यह अंतिम रिमाइंडर है। कृपया बाकी राशि तुरंत जमा करें ताकि आगे कोई दिक्कत न हो।",
+        Tone.FRIENDLY: "जब सुविधा हो, बाकी रकम जमा कर दीजिए। धन्यवाद!",
+        Tone.FIRM: "कृपया बाकी रकम तय तारीख तक जमा कर दीजिए।",
+        Tone.ESCALATED: "इस रकम की तारीख निकल चुकी है, कृपया जल्द से जल्द पेमेंट कर दीजिए।",
+        Tone.FINAL: "यह आखिरी रिमाइंडर है। कृपया बाकी रकम तुरंत जमा कर दीजिए, ताकि आगे कोई कार्रवाई न करनी पड़े।",
     },
     Language.HINGLISH: {
         Tone.FRIENDLY: "Jab suvidha ho, baaki amount bhej dijiye. Dhanyavaad!",
-        Tone.FIRM: "Kripya baaki amount due date tak bhej dein.",
-        Tone.ESCALATED: "Yeh amount ab overdue ho chuka hai, kripya jaldi se jaldi payment kar dein.",
-        Tone.FINAL: "Yeh final reminder hai. Kripya baaki amount turant bhej dein taaki aage koi dikkat na ho.",
+        Tone.FIRM: "Kripya baaki amount due date tak bhej dijiye.",
+        Tone.ESCALATED: "Yeh amount ab overdue ho chuka hai, kripya jaldi se jaldi payment kar dijiye.",
+        Tone.FINAL: "Yeh final reminder hai. "
+        "Kripya baaki amount turant bhej dijiye, taaki aage koi action na lena pade.",
     },
 }
 
@@ -126,7 +127,7 @@ class Replies:
             inv=decision.invoice_id or (invoice.invoice_id if invoice else ""),
             balance=format_inr(invoice.balance) if invoice else "",
             ids=", ".join(candidates or []),
-            tone=TONE_LINE[language][decision.reminder_tone or Tone.FRIENDLY],
+            tone=_tone_line(language, decision) if action == Action.MARK_PARTIAL else "",
         )
 
     def pending_acknowledgement(self, language: Language, invoice: Invoice | None = None) -> str:
@@ -153,6 +154,11 @@ class Replies:
             lines.append(f'Customer said: "{payment.raw_text}"')
         lines.append("Reply Approve, Reject or Needs info.")
         return "\n".join(lines)
+
+
+def _tone_line(language: Language, decision: Decision) -> str:
+    """Only partial payments carry a reminder; the rules may leave the tone unset, which reads as friendly."""
+    return TONE_LINE[language][decision.reminder_tone or Tone.FRIENDLY]
 
 
 def _greeting(language: Language, invoice: Invoice | None) -> str:
