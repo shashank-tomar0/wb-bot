@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from app.domain import Language
-from app.statement import parse_statement
+from app.statement import parse_statement, parse_statement_report
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -83,3 +83,87 @@ def test_utf8_bom_is_ignored():
 def test_unknown_headers_raise_value_error_naming_them():
     with pytest.raises(ValueError, match="Posting Day.*Memo.*Amount"):
         parse_statement(b"Posting Day,Memo,Amount\n01/04/2024,x,1\n")
+
+
+def one_row(narration: str, ref: str = "", credit: str = "500", day: str = "01/04/2026") -> bytes:
+    return f"Date,Narration,Ref No,Credit\n{day},{narration},{ref},{credit}\n".encode()
+
+
+@pytest.mark.parametrize(
+    ("narration", "rrn", "payer"),
+    [
+        ("UPI/CR/412345678901/RAJESH TRADERS/HDFC/rajesh@okhdfc/Payment", "412345678901", "RAJESH TRADERS"),
+        ("UPI-RAJESH TRADERS-rajesh@okaxis-HDFC0001234-412345678901-INV2234", "412345678901", "RAJESH TRADERS"),
+        ("IMPS/P2A/412345678902/GUPTA ENTERPRISES/SBIN/XXXXXX1234", "412345678902", "GUPTA ENTERPRISES"),
+    ],
+)
+def test_rrn_and_payer_found_in_slash_and_hyphen_narrations(narration, rrn, payer):
+    [payment] = parse_statement(one_row(narration, ref="X1"))
+
+    assert (payment.upi_ref, payment.payer_name) == (rrn, payer)
+
+
+def test_hyphen_upi_narration_fills_invoice_ref():
+    [payment] = parse_statement(one_row("UPI-RAJESH TRADERS-rajesh@okaxis-HDFC0001234-412345678901-INV2234"))
+
+    assert payment.invoice_ref == "INV-2234"
+
+
+def test_neft_narration_gives_payer_and_invoice_ref_with_ref_column_as_upi_ref():
+    [payment] = parse_statement(one_row("NEFT CR-HDFC0000001-RAJESH TRADERS-SBIN0001234-INV2234", ref="N123456789"))
+
+    assert (payment.payer_name, payment.invoice_ref, payment.upi_ref) == ("RAJESH TRADERS", "INV-2234", "N123456789")
+
+
+def test_hyphenated_invoice_ref_is_kept():
+    [payment] = parse_statement(one_row("NEFT CR-HDFC0000001-RAJESH TRADERS-INV-2234"))
+
+    assert payment.invoice_ref == "INV-2234"
+
+
+def test_sixteen_digit_ref_column_becomes_twelve_digit_rrn_when_narration_has_none():
+    [payment] = parse_statement(one_row("CASH DEPOSIT BY RAJESH", ref="0000412345678901"))
+
+    assert payment.upi_ref == "412345678901"
+
+
+@pytest.mark.parametrize(
+    ("day", "expected"),
+    [
+        ("01-04-2026", date(2026, 4, 1)),
+        ("01/04/26", date(2026, 4, 1)),
+        ("01 Apr 2026", date(2026, 4, 1)),
+    ],
+)
+def test_more_date_formats_are_accepted(day, expected):
+    [payment] = parse_statement(one_row("CASH DEPOSIT", day=day))
+
+    assert payment.paid_on == expected
+
+
+GOOD_AND_BAD_ROWS = b"""Date,Narration,Ref No,Credit
+01/04/2026,UPI/412345678901/RAJESH TRADERS/okaxis,X1,500
+02/04/2026,UPI/412345678902/MEERA STORES/ybl,X2,-
+03/04/2026,UPI/412345678903/GUPTA AND SONS/oksbi,X3,abc
+32/13/2026,UPI/412345678904/SHARMA/oksbi,X4,100
+05/04/2026,UPI/412345678905/ACME/ybl,X5,"2,000.00"
+"""
+
+
+def test_malformed_rows_are_skipped_and_good_rows_returned():
+    payments = parse_statement(GOOD_AND_BAD_ROWS)
+
+    assert [p.upi_ref for p in payments] == ["412345678901", "412345678905"]
+
+
+def test_report_lists_each_skipped_row_with_a_reason():
+    payments, skipped = parse_statement_report(GOOD_AND_BAD_ROWS)
+
+    assert len(payments) == 2
+    assert [(s["source"], s["row"]) for s in skipped] == [("statement", 3), ("statement", 4), ("statement", 5)]
+    assert all(s["skipped"] for s in skipped)
+
+
+def test_unknown_headers_still_raise_from_report():
+    with pytest.raises(ValueError):
+        parse_statement_report(b"Posting Day,Memo,Amount\n01/04/2024,x,1\n")

@@ -16,42 +16,60 @@ HEADER_ALIASES = {
     "ref": ("refno", "utr", "chqrefno", "chqno"),
 }
 REQUIRED = ("date", "narration", "credit")
-DATE_FORMATS = ("%d/%m/%Y", "%Y-%m-%d")
-RRN = re.compile(r"\d{12}")
+DATE_FORMATS = ("%d/%m/%Y", "%d/%m/%y", "%Y-%m-%d", "%d-%m-%Y", "%d %b %Y")
+RRN = re.compile(r"(?<!\d)\d{12}(?!\d)")
+PADDED_RRN = re.compile(r"0{4}(\d{12})")
+INVOICE = re.compile(r"\bINV-?(\d+)\b", re.IGNORECASE)
+IFSC = re.compile(r"[A-Z]{4}0[A-Z0-9]{6}")
 
 
 def parse_statement(csv_bytes: bytes) -> list[ExtractedPayment]:
+    return parse_statement_report(csv_bytes)[0]
+
+
+def parse_statement_report(csv_bytes: bytes) -> tuple[list[ExtractedPayment], list[dict]]:
+    """Return credit-row payments and one {"source", "row", "skipped"} entry per malformed row."""
     reader = csv.reader(io.StringIO(csv_bytes.decode("utf-8-sig")))
     headers = next(reader, [])
     columns = _map_columns(headers)
-    payments = []
+    payments, skipped = [], []
     for row in reader:
         if not any(cell.strip() for cell in row):
             continue
         cells = {field: row[index].strip() if index < len(row) else "" for field, index in columns.items()}
-        amount = _amount(cells["credit"])
-        if not amount:
+        try:
+            payment = _payment(cells, headers, columns, reader.line_num)
+        except ValueError as error:
+            skipped.append({"source": "statement", "row": reader.line_num, "skipped": str(error)})
             continue
-        narration = cells["narration"]
-        rrn, payer = _upi_details(narration)
-        payments.append(
-            ExtractedPayment(
-                amount=amount,
-                upi_ref=rrn or cells.get("ref") or None,
-                payer_name=payer,
-                paid_on=_date(cells["date"], reader.line_num),
-                language=Language.ENGLISH,
-                raw_text=narration,
-                entities=[
-                    {
-                        "source": "statement",
-                        "row": reader.line_num,
-                        "columns": {field: headers[index].strip() for field, index in columns.items()},
-                    }
-                ],
-            )
-        )
-    return payments
+        if payment:
+            payments.append(payment)
+    return payments, skipped
+
+
+def _payment(cells: dict[str, str], headers: list[str], columns: dict[str, int], row: int) -> ExtractedPayment | None:
+    amount = _amount(cells["credit"])
+    if not amount:
+        return None
+    narration = cells["narration"]
+    rrn = RRN.search(narration)
+    invoice = INVOICE.search(narration)
+    return ExtractedPayment(
+        amount=amount,
+        invoice_ref=f"INV-{invoice.group(1)}" if invoice else None,
+        upi_ref=rrn.group(0) if rrn else _ref(cells.get("ref", "")),
+        payer_name=_payer(narration),
+        paid_on=_date(cells["date"]),
+        language=Language.ENGLISH,
+        raw_text=narration,
+        entities=[
+            {
+                "source": "statement",
+                "row": row,
+                "columns": {field: headers[index].strip() for field, index in columns.items()},
+            }
+        ],
+    )
 
 
 def _normalise(header: str) -> str:
@@ -74,24 +92,44 @@ def _map_columns(headers: list[str]) -> dict[str, int]:
 
 def _amount(text: str) -> float | None:
     cleaned = text.replace(",", "")
-    return float(cleaned) if cleaned else None
+    if not cleaned:
+        return None
+    try:
+        return float(cleaned)
+    except ValueError:
+        raise ValueError(f"unrecognised credit amount {text!r}") from None
 
 
-def _date(text: str, row: int) -> date:
+def _date(text: str) -> date:
     for fmt in DATE_FORMATS:
         try:
             return datetime.strptime(text, fmt).date()
         except ValueError:
             pass
-    raise ValueError(f"Row {row}: unrecognised date {text!r}")
+    raise ValueError(f"unrecognised date {text!r}")
 
 
-def _upi_details(narration: str) -> tuple[str | None, str | None]:
-    parts = [part.strip() for part in narration.split("/")]
-    if parts[0].upper() != "UPI":
-        return None, None
-    rrn_index = next((i for i, part in enumerate(parts) if RRN.fullmatch(part)), None)
-    if rrn_index is None:
-        return None, None
-    payer = next((p for p in parts[rrn_index + 1 :] if re.search(r"[A-Za-z]", p) and "@" not in p), None)
-    return parts[rrn_index], payer
+def _ref(text: str) -> str | None:
+    """Bank ref columns often hold the RRN zero-padded to 16 digits."""
+    padded = PADDED_RRN.fullmatch(text)
+    return padded.group(1) if padded else text or None
+
+
+def _payer(narration: str) -> str | None:
+    separator = "/" if "/" in narration else "-"
+    parts = [part.strip() for part in narration.split(separator)]
+    head = parts[0].upper()
+    candidate = None
+    if separator == "/" and head in ("UPI", "IMPS"):
+        rrn_index = next((i for i, part in enumerate(parts) if RRN.fullmatch(part)), None)
+        if rrn_index is not None:
+            candidate = next((p for p in parts[rrn_index + 1 :] if _is_name(p)), None)
+    elif head == "UPI" and len(parts) > 1:
+        candidate = parts[1]
+    elif head.startswith(("NEFT", "IMPS", "RTGS")) and len(parts) > 2 and IFSC.fullmatch(parts[1].upper()):
+        candidate = parts[2]
+    return candidate if candidate and _is_name(candidate) else None
+
+
+def _is_name(part: str) -> bool:
+    return bool(re.search(r"[A-Za-z]", part)) and "@" not in part
