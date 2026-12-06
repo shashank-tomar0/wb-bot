@@ -250,3 +250,26 @@ def test_hindi_uses_everyday_words_not_formal_ones():
     stiff = ["भुगतान", "राशि", "नियत", "अंतिम"]
     lines = [*TEMPLATES[Language.HINDI].values(), *TONE_LINE[Language.HINDI].values()]
     assert not [(w, t) for t in lines for w in stiff if w in t]
+
+
+def test_owner_prompt_shows_verified_bank_amount():
+    payment = ExtractedPayment(amount=150000, statement_amount=150000, upi_ref="412345678901")
+    text = REPLIES.owner_approval_prompt(decision(Action.MARK_PAID), payment, invoice())
+    assert "Bank statement: ₹1,50,000 (verified)" in text
+    assert "Customer said ₹" not in text
+
+
+def test_owner_prompt_on_statement_conflict_shows_both_amounts():
+    payment = ExtractedPayment(amount=150000, statement_amount=50000, raw_text="1.5 lakh bhej diya")
+    d = decision(Action.FLAG_MISMATCH, amount=50000, rule_applied="statement_amount_conflict", reason="differs")
+    text = REPLIES.owner_approval_prompt(d, payment, invoice())
+    assert "Amount: ₹50,000" in text
+    assert "Bank statement: ₹50,000 (verified)" in text
+    assert "Customer said ₹1,50,000" in text
+    assert '"1.5 lakh bhej diya"' in text
+
+
+def test_owner_prompt_without_statement_has_no_bank_line():
+    payment = ExtractedPayment(amount=150000)
+    text = REPLIES.owner_approval_prompt(decision(Action.MARK_PAID), payment, invoice())
+    assert "Bank statement" not in text

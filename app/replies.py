@@ -148,6 +148,10 @@ class Replies:
             f"Rule applied: {decision.rule_applied}",
             f"Reason: {decision.reason}",
         ]
+        if payment.statement_amount is not None:
+            lines.append(f"Bank statement: {format_inr(payment.statement_amount)} (verified)")
+            if payment.amount is not None and round(payment.amount, 2) != round(payment.statement_amount, 2):
+                lines.append(f"Customer said {format_inr(payment.amount)}")
         if decision.reminder_tone:
             lines.append(f"Reminder tone: {decision.reminder_tone.value}")
         if payment.raw_text:
