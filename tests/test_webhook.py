@@ -6,9 +6,11 @@ use FakeStore.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+from urllib.parse import urlencode
 from xml.etree import ElementTree
 
 import pytest
@@ -764,6 +766,75 @@ def test_trial_reply_is_xml_escaped(make_store):
     held, ack = twiml_messages(response)
     assert held == 'a < b & "c" > d</Message><Message>x'
     assert "&lt;/Message&gt;" in response.text
+
+
+@STORES
+def test_trial_reply_strips_xml_invalid_control_characters(make_store):
+    world = TrialWorld(store=make_store(), payment=ExtractedPayment(amount=15000, invoice_ref="INV-2234"))
+    world.store.enqueue_outbound(BIZ, CUSTOMER, "line\x0bbreak\x00\x1f\tok\n", "text")
+
+    held, ack = twiml_messages(world.customer_says("paid 15000"))
+
+    assert held == "linebreak\tok\n" and ack
+
+
+def post_then_disconnect(world: World, form: dict) -> tuple[int, bytes]:
+    """Drive the ASGI app as a server would when Twilio hangs up mid-request: after the body, receive() says
+    http.disconnect."""
+    form = {"NumMedia": "0", **form}
+    signature = RequestValidator(TOKEN).compute_signature(f"{BASE}/twilio/whatsapp", form)
+    body = urlencode(form).encode()
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "https",
+        "path": "/twilio/whatsapp",
+        "raw_path": b"/twilio/whatsapp",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"bot.example.com"),
+            (b"content-type", b"application/x-www-form-urlencoded"),
+            (b"content-length", str(len(body)).encode()),
+            (b"x-twilio-signature", signature.encode()),
+        ],
+        "client": ("127.0.0.1", 1234),
+        "server": ("bot.example.com", 443),
+        "state": {},
+    }
+    messages = [{"type": "http.request", "body": body, "more_body": False}]
+    sent: list[dict] = []
+
+    async def receive() -> dict:
+        return messages.pop(0) if messages else {"type": "http.disconnect"}
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    asyncio.run(world.app(scope, receive, send))
+    [start] = [m for m in sent if m["type"] == "http.response.start"]
+    return start["status"], b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+
+
+@STORES
+def test_trial_disconnected_request_keeps_every_reply_held_for_the_next_message(make_store):
+    world = TrialWorld(store=make_store(), payment=ExtractedPayment(amount=15000, invoice_ref="INV-2234"))
+    world.store.enqueue_outbound(BIZ, CUSTOMER, "earlier confirmation", "text")
+
+    status, body = post_then_disconnect(world, {"From": f"whatsapp:{CUSTOMER}", "Body": "paid 15000"})
+
+    assert status == 200 and list(ElementTree.fromstring(body)) == []
+    held = [m["body"] for m in world.held_for(CUSTOMER)]
+    assert held[0] == "earlier confirmation" and len(held) == 2  # the new ack is held too
+    assert len(world.approval_ids()) == 1  # the message itself was processed
+
+    world.extractor.result = ExtractedPayment()
+    messages = twiml_messages(world.customer_says("hello"))
+
+    assert messages[:2] == held
+    assert world.held_for(CUSTOMER) == []
 
 
 @STORES
