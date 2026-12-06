@@ -65,7 +65,11 @@ class _Lazy:
         return getattr(self._target, name)
 
 
+WHATSAPP_MODES = ("twilio", "twilio_trial")
+
+
 def _production(settings: Settings, deps: Deps) -> Deps:
+    from app.channels.outbox_messenger import OutboxMessenger
     from app.channels.twilio_messenger import TwilioMessenger
     from app.sie.client import make_client
     from app.sie.extractor import SieExtractor
@@ -74,9 +78,22 @@ def _production(settings: Settings, deps: Deps) -> Deps:
     from app.store import SqliteStore
 
     sie = _Lazy(lambda: make_client(settings))
+    store = deps.store or _Lazy(lambda: SqliteStore(settings.database_path))
+    twilio = _Lazy(lambda: TwilioMessenger(settings))
+    if settings.whatsapp_mode == "twilio_trial":
+        # The trial account rejects REST sends but allows media download.
+        outbox = OutboxMessenger(
+            store,
+            settings.business_id,
+            lambda url: twilio.download_media(url),
+            public_base_url=settings.public_base_url,
+        )
+        messenger = deps.messenger or outbox
+    else:
+        messenger = deps.messenger or twilio
     return Deps(
-        store=deps.store or _Lazy(lambda: SqliteStore(settings.database_path)),
-        messenger=deps.messenger or _Lazy(lambda: TwilioMessenger(settings)),
+        store=store,
+        messenger=messenger,
         extractor=deps.extractor or SieExtractor(sie, settings.sie_extract_model),
         transcriber=deps.transcriber or SieTranscriber(sie, settings.sie_stt_model),
         matcher=deps.matcher or SieMatcher(sie, settings.sie_embed_model, settings.sie_rerank_model),
@@ -108,6 +125,8 @@ def create_app(settings: Settings | None = None, *, deps: Deps | None = None, do
     """`docs=True` serves /docs, /redoc and /openapi.json; production keeps them off."""
     settings = settings or get_settings()
     settings = settings.model_copy(update={"owner_phone": owner_phone(settings)})
+    if settings.whatsapp_mode not in WHATSAPP_MODES:
+        raise ValueError(f"WHATSAPP_MODE is {settings.whatsapp_mode!r}; use one of {', '.join(WHATSAPP_MODES)}.")
     wired = _production(settings, deps or Deps())
     pipeline = Pipeline(
         store=wired.store,
@@ -135,6 +154,7 @@ def create_app(settings: Settings | None = None, *, deps: Deps | None = None, do
             "ok": True,
             "sie": bool(settings.sie_api_key.get_secret_value()),
             "twilio": bool(settings.twilio_account_sid and settings.twilio_auth_token.get_secret_value()),
+            "whatsapp_mode": settings.whatsapp_mode,
         }
 
     app.include_router(twilio_router(pipeline, settings))
