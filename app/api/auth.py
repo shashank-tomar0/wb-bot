@@ -6,8 +6,11 @@ ADMIN_COOKIE = "wb_admin"
 
 
 def admin_guard(admin_token: str):
-    """FastAPI dependency: header `X-Admin-Token`, the `wb_admin` cookie, or `?token=` (bootstrap only; it reaches access
-    logs, so pages set the HttpOnly cookie and never put the token in links or form actions). 503 when unconfigured."""
+    """FastAPI dependency: header `X-Admin-Token`, the `wb_admin` cookie, or `?token=`.
+
+    `?token=` only bootstraps a browser session: it reaches access logs, so pages set the HttpOnly cookie and
+    never put the token in links or form actions. 503 when no token is configured.
+    """
 
     def require_admin(request: Request) -> None:
         if not admin_token:
