@@ -23,6 +23,6 @@ SIE usage (load-bearing):
 | Step | Primitive | Default model (config) |
 |---|---|---|
 | amount / invoice / UPI ref / payer / date | `extract` | `SIE_EXTRACT_MODEL` (GLiNER multi) |
-| voice notes | `extract` (audio) | `SIE_STT_MODEL` (Parakeet) |
+| voice notes | `extract` (audio) | `SIE_STT_MODEL` (Whisper large-v3-turbo; Parakeet has no Hindi) |
 | payer/narration vs invoice embedding | `encode` | `SIE_EMBED_MODEL` |
 | candidate rerank + confidence | `score` | `SIE_RERANK_MODEL` |
