@@ -1,0 +1,9 @@
+{
+  "business_id": "biz_001",
+  "owner_phone": "+919800000000",
+  "auto_confirm_exact_match": true,
+  "escalation_thresholds_days": [15, 30, 45],
+  "match_confidence_threshold": 0.75,
+  "ambiguity_margin": 0.1,
+  "approval_timeout_minutes": 60
+}
