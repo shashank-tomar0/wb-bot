@@ -1,0 +1,444 @@
+from datetime import date, datetime, timedelta
+
+import pytest
+
+from app.domain import (
+    Action,
+    ApprovalStatus,
+    BusinessRules,
+    Decision,
+    ExtractedPayment,
+    InboundMessage,
+    InputType,
+    Invoice,
+    InvoiceStatus,
+    Language,
+)
+from app.pipeline import Pipeline
+from tests.fakes import (
+    FakeDecisionEngine,
+    FakeExtractor,
+    FakeMatcher,
+    FakeMessenger,
+    FakeReplyWriter,
+    FakeStore,
+    FakeTranscriber,
+)
+
+BIZ = "biz_001"
+OWNER = "+919800000000"
+CUSTOMER = "+919811111111"
+OTHER_CUSTOMER = "+919822222222"
+T0 = datetime(2026, 11, 25, 10, 0)
+
+MARK_PAID = Decision(
+    action=Action.MARK_PAID,
+    invoice_id="INV-2234",
+    amount=15000,
+    requires_approval=True,
+    rule_applied="exact_match_close",
+    reason="15000 == balance 15000",
+)
+MARK_PARTIAL = Decision(
+    action=Action.MARK_PARTIAL,
+    invoice_id="INV-2234",
+    amount=10000,
+    requires_approval=True,
+    rule_applied="partial_payment_hold",
+    reason="10000 < balance 15000",
+)
+ASK = Decision(
+    action=Action.ASK_CLARIFICATION,
+    invoice_id=None,
+    amount=8000,
+    requires_approval=False,
+    rule_applied="low_confidence_ask",
+    reason="top-2 within margin",
+)
+
+
+class Clock:
+    def __init__(self, now: datetime):
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+class World:
+    def __init__(
+        self,
+        decision: Decision,
+        payment: ExtractedPayment | None = None,
+        scores: dict[str, float] | None = None,
+        confident: bool = True,
+        transcript: str = "",
+    ):
+        self.store = FakeStore()
+        self.store.save_rules(BusinessRules(business_id=BIZ, owner_phone=OWNER, approval_timeout_minutes=60))
+        self.store.upsert_invoices(
+            BIZ,
+            [
+                Invoice(
+                    invoice_id="INV-2234",
+                    customer_name="Rajesh Traders",
+                    customer_phone=CUSTOMER,
+                    amount_due=15000,
+                    due_date=date(2026, 11, 20),
+                    credit_term_days=30,
+                ),
+                Invoice(
+                    invoice_id="INV-2235",
+                    customer_name="Rajesh Textiles",
+                    amount_due=8000,
+                    due_date=date(2026, 11, 22),
+                    credit_term_days=30,
+                ),
+            ],
+        )
+        self.payment = payment or ExtractedPayment(amount=15000, invoice_ref="2234", language=Language.HINDI)
+        self.extractor = FakeExtractor(self.payment)
+        self.messenger = FakeMessenger()
+        self.clock = Clock(T0)
+        self.pipeline = self.make_pipeline(decision, scores or {"INV-2234": 0.93}, confident, transcript)
+
+    def make_pipeline(self, decision, scores=None, confident=True, transcript=""):
+        return Pipeline(
+            store=self.store,
+            extractor=self.extractor,
+            transcriber=FakeTranscriber(transcript),
+            matcher=FakeMatcher(scores or {"INV-2234": 0.93}, confident),
+            decider=FakeDecisionEngine(decision),
+            replies=FakeReplyWriter(),
+            messenger=self.messenger,
+            clock=self.clock,
+        )
+
+    def customer_says(self, text="maine 15000 bhej diya for invoice 2234", sender=CUSTOMER, input_type=InputType.TEXT):
+        self.pipeline.handle_customer_message(
+            InboundMessage(business_id=BIZ, sender_phone=sender, input_type=input_type, text=text, received_at=T0)
+        )
+
+    def invoice(self, invoice_id="INV-2234") -> Invoice:
+        return self.store.get_invoice(BIZ, invoice_id)
+
+    def approval_requests(self) -> list[dict]:
+        return [m for m in self.messenger.sent if m["kind"] == "approval"]
+
+    def texts_to(self, phone) -> list[str]:
+        return [m["body"] for m in self.messenger.sent if m["kind"] == "text" and m["to"] == phone]
+
+    def only_approval_id(self) -> str:
+        [request] = self.approval_requests()
+        return request["approval_id"]
+
+    def status(self, approval_id) -> ApprovalStatus:
+        return self.store.get_approval(approval_id)["status"]
+
+    def steps(self) -> list[str]:
+        return [r.step for r in self.store.logs(BIZ)]
+
+
+def assert_untouched(world: World):
+    inv = world.invoice()
+    assert inv.amount_paid == 0
+    assert inv.status == InvoiceStatus.OPEN
+
+
+def test_case1_hindi_text_waits_for_owner_then_confirms_in_hindi():
+    w = World(MARK_PAID)
+
+    w.customer_says()
+
+    assert_untouched(w)
+    [request] = w.approval_requests()
+    assert request["to"] == OWNER
+    assert w.texts_to(CUSTOMER) == ["[hi] acknowledge"]
+
+    w.pipeline.handle_owner_reply(OWNER, request["approval_id"], ApprovalStatus.APPROVED)
+
+    assert w.invoice().status == InvoiceStatus.PAID
+    assert w.invoice().amount_paid == 15000
+    assert w.texts_to(CUSTOMER) == ["[hi] acknowledge", "[hi] mark_paid"]
+    assert w.status(request["approval_id"]) == ApprovalStatus.APPROVED
+
+
+def test_case2_voice_note_is_transcribed_before_extraction():
+    transcript = "bhai 15000 transfer kar diya invoice 2234 ke liye"
+    w = World(
+        MARK_PAID,
+        payment=ExtractedPayment(amount=15000, invoice_ref="2234", language=Language.HINGLISH),
+        transcript=transcript,
+    )
+
+    w.pipeline.handle_customer_message(
+        InboundMessage(
+            business_id=BIZ,
+            sender_phone=CUSTOMER,
+            input_type=InputType.VOICE,
+            media_url="https://media/1",
+            media_content_type="audio/ogg",
+            received_at=T0,
+        )
+    )
+
+    assert w.extractor.calls == [transcript]
+    assert w.texts_to(CUSTOMER) == ["[hinglish] acknowledge"]
+    assert len(w.approval_requests()) == 1
+    assert_untouched(w)
+    transcribe_log = next(r for r in w.store.logs(BIZ) if r.step == "transcribe")
+    assert transcribe_log.input_type == InputType.VOICE
+    assert transcribe_log.extracted_fields == {"transcript": transcript}
+
+
+def test_case3_upi_reference_message_is_matched_and_routed_to_owner():
+    w = World(MARK_PAID, payment=ExtractedPayment(amount=15000, upi_ref="412345678901", language=Language.ENGLISH))
+
+    w.customer_says("UPI ref 412345678901", input_type=InputType.UPI_REF)
+
+    assert w.texts_to(CUSTOMER) == ["[en] acknowledge"]
+    match_log = next(r for r in w.store.logs(BIZ) if r.step == "match")
+    assert match_log.input_type == InputType.UPI_REF
+    assert match_log.match_candidate == "INV-2234"
+    assert match_log.match_confidence == 0.93
+    assert_untouched(w)
+
+
+def test_case3_statement_row_goes_to_owner_without_customer_reply():
+    w = World(MARK_PAID)
+    row = ExtractedPayment(amount=15000, upi_ref="412345678901", payer_name="RAJESH TRADERS")
+
+    w.pipeline.handle_statement(BIZ, [row])
+
+    assert w.texts_to(CUSTOMER) == []
+    assert_untouched(w)
+    approval_id = w.only_approval_id()
+    assert {r.input_type for r in w.store.logs(BIZ)} == {InputType.STATEMENT_ROW}
+
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+
+    assert w.invoice().status == InvoiceStatus.PAID
+    assert w.texts_to(CUSTOMER) == []
+    assert [m["to"] for m in w.messenger.sent] == [OWNER]
+    logs = w.store.logs(BIZ)
+    assert [r.step for r in logs] == ["extract", "match", "decide", "approval_requested", "payment_applied"]
+    assert all(r.final_message_sent is None for r in logs)
+    applied = logs[-1]
+    assert (applied.match_candidate, applied.match_confidence) == ("INV-2234", 0.93)
+    assert (applied.rule_applied, applied.decision) == ("exact_match_close", Action.MARK_PAID)
+    assert (applied.approval_status, applied.approver) == (ApprovalStatus.APPROVED, OWNER)
+    assert applied.extracted_fields["upi_ref"] == "412345678901"
+
+
+def test_case4_ambiguous_payer_asks_customer_and_does_not_guess():
+    w = World(ASK, scores={"INV-2234": 0.52, "INV-2235": 0.5}, confident=False)
+
+    w.customer_says("Rajesh ne 8000 bheja")
+
+    assert w.texts_to(CUSTOMER) == ["[hi] ask_clarification"]
+    assert w.approval_requests() == []
+    assert w.store.pending_approvals(BIZ) == []
+    assert_untouched(w)
+    assert w.invoice("INV-2235").amount_paid == 0
+    decide_log = next(r for r in w.store.logs(BIZ) if r.step == "decide")
+    assert decide_log.decision == Action.ASK_CLARIFICATION
+    assert decide_log.approval_status == ApprovalStatus.NOT_REQUIRED
+
+
+def test_case5_partial_payment_is_held_for_owner_and_reject_leaves_invoice_open():
+    w = World(MARK_PARTIAL, payment=ExtractedPayment(amount=10000, invoice_ref="2234", language=Language.HINDI))
+
+    w.customer_says("10000 bheje hain 2234 ke")
+    approval_id = w.only_approval_id()
+    assert_untouched(w)
+
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.REJECTED)
+
+    assert_untouched(w)
+    assert w.status(approval_id) == ApprovalStatus.REJECTED
+    assert w.texts_to(CUSTOMER) == ["[hi] acknowledge"]
+    held = w.store.logs(BIZ)[-1]
+    assert held.step == "approval_held"
+    assert held.approval_status == ApprovalStatus.REJECTED
+    assert held.approver == OWNER
+
+
+def test_case5_approved_partial_payment_marks_invoice_partial():
+    w = World(MARK_PARTIAL, payment=ExtractedPayment(amount=10000, invoice_ref="2234", language=Language.HINDI))
+    w.customer_says("10000 bheje hain 2234 ke")
+
+    w.pipeline.handle_owner_reply(OWNER, w.only_approval_id(), ApprovalStatus.APPROVED)
+
+    assert w.invoice().status == InvoiceStatus.PARTIAL
+    assert w.invoice().amount_paid == 10000
+
+
+def test_needs_info_holds_without_touching_invoice():
+    w = World(MARK_PAID)
+    w.customer_says()
+    approval_id = w.only_approval_id()
+
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.NEEDS_INFO)
+
+    assert_untouched(w)
+    assert w.status(approval_id) == ApprovalStatus.NEEDS_INFO
+    assert w.store.logs(BIZ)[-1].step == "approval_held"
+
+
+def test_approve_from_non_owner_is_refused_and_logged():
+    w = World(MARK_PAID)
+    w.customer_says()
+    approval_id = w.only_approval_id()
+
+    w.pipeline.handle_owner_reply(CUSTOMER, approval_id, ApprovalStatus.APPROVED)
+
+    assert_untouched(w)
+    assert w.status(approval_id) == ApprovalStatus.PENDING
+    assert w.texts_to(CUSTOMER) == ["[hi] acknowledge"]
+    refused = w.store.logs(BIZ)[-1]
+    assert refused.step == "owner_reply_refused"
+    assert refused.approver == CUSTOMER
+    assert refused.approval_status == ApprovalStatus.PENDING
+
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+
+    assert w.invoice().status == InvoiceStatus.PAID
+
+
+def test_non_owner_reply_after_owner_decided_is_still_refused_and_logged():
+    w = World(MARK_PAID)
+    w.customer_says()
+    approval_id = w.only_approval_id()
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.REJECTED)
+
+    w.pipeline.handle_owner_reply(CUSTOMER, approval_id, ApprovalStatus.APPROVED)
+
+    assert_untouched(w)
+    assert w.status(approval_id) == ApprovalStatus.REJECTED
+    refused = w.store.logs(BIZ)[-1]
+    assert (refused.step, refused.approver) == ("owner_reply_refused", CUSTOMER)
+
+
+def test_double_approve_applies_payment_once():
+    w = World(MARK_PARTIAL, payment=ExtractedPayment(amount=10000, invoice_ref="2234", language=Language.HINDI))
+    w.customer_says()
+    approval_id = w.only_approval_id()
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+    sent_before, logs_before = len(w.messenger.sent), len(w.store.logs(BIZ))
+
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+
+    assert w.invoice().amount_paid == 10000
+    assert len(w.messenger.sent) == sent_before
+    assert len(w.store.logs(BIZ)) == logs_before
+
+
+def test_approve_after_reject_is_ignored():
+    w = World(MARK_PAID)
+    w.customer_says()
+    approval_id = w.only_approval_id()
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.REJECTED)
+
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+
+    assert_untouched(w)
+    assert w.status(approval_id) == ApprovalStatus.REJECTED
+
+
+def test_money_action_is_gated_even_if_decision_claims_no_approval_needed():
+    w = World(MARK_PAID.model_copy(update={"requires_approval": False}))
+
+    w.customer_says()
+
+    assert_untouched(w)
+    assert len(w.approval_requests()) == 1
+
+
+def test_confirmation_uses_language_stored_on_the_approval():
+    w = World(MARK_PAID)
+    w.customer_says()
+    hindi_approval = w.only_approval_id()
+    w.extractor.result = ExtractedPayment(amount=8000, invoice_ref="2235", language=Language.ENGLISH)
+    w.customer_says("paid 8000", sender=OTHER_CUSTOMER)
+
+    fresh = w.make_pipeline(MARK_PAID)
+    fresh.handle_owner_reply(OWNER, hindi_approval, ApprovalStatus.APPROVED)
+
+    assert w.texts_to(CUSTOMER)[-1] == "[hi] mark_paid"
+    assert w.texts_to(OTHER_CUSTOMER) == ["[en] acknowledge"]
+
+
+def test_pending_approval_times_out_and_later_approve_is_ignored():
+    w = World(MARK_PAID)
+    w.customer_says()
+    approval_id = w.only_approval_id()
+
+    w.clock.now = T0 + timedelta(minutes=59)
+    w.pipeline.expire_approvals(BIZ)
+    assert w.status(approval_id) == ApprovalStatus.PENDING
+
+    w.clock.now = T0 + timedelta(minutes=60)
+    w.pipeline.expire_approvals(BIZ)
+    assert w.status(approval_id) == ApprovalStatus.TIMED_OUT
+    held = w.store.logs(BIZ)[-1]
+    assert held.step == "approval_held"
+    assert held.approval_status == ApprovalStatus.TIMED_OUT
+
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+    assert_untouched(w)
+
+
+def test_late_approve_is_refused_even_before_expiry_sweep():
+    w = World(MARK_PAID)
+    w.customer_says()
+    approval_id = w.only_approval_id()
+
+    w.clock.now = T0 + timedelta(minutes=61)
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+
+    assert_untouched(w)
+    assert w.status(approval_id) == ApprovalStatus.TIMED_OUT
+
+
+def test_every_step_is_logged_with_spec_fields():
+    w = World(MARK_PAID)
+    w.customer_says()
+    w.clock.now = T0 + timedelta(minutes=5)
+    w.pipeline.handle_owner_reply(OWNER, w.only_approval_id(), ApprovalStatus.APPROVED)
+
+    logs = w.store.logs(BIZ)
+    assert [r.step for r in logs] == [
+        "extract",
+        "match",
+        "decide",
+        "approval_requested",
+        "customer_reply",
+        "payment_applied",
+        "customer_reply",
+    ]
+    for r in logs:
+        assert r.business_id == BIZ
+        assert r.customer_id == CUSTOMER
+        assert r.input_language == Language.HINDI
+        assert r.input_type == InputType.TEXT
+    assert logs[0].timestamp == T0
+    assert logs[-1].timestamp == T0 + timedelta(minutes=5)
+    assert logs[0].extracted_fields["amount"] == 15000
+    assert logs[0].extracted_fields["invoice_ref"] == "2234"
+    decide = logs[2]
+    assert (decide.match_candidate, decide.match_confidence) == ("INV-2234", 0.93)
+    assert (decide.rule_applied, decide.decision) == ("exact_match_close", Action.MARK_PAID)
+    assert [r.approval_status for r in logs[3:]] == [ApprovalStatus.PENDING] * 2 + [ApprovalStatus.APPROVED] * 2
+    assert logs[4].final_message_sent == "[hi] acknowledge"
+    assert logs[5].approver == OWNER
+    assert logs[6].final_message_sent == "[hi] mark_paid"
+
+
+def test_unknown_business_is_an_error():
+    w = World(MARK_PAID)
+    with pytest.raises(LookupError):
+        w.pipeline.handle_customer_message(
+            InboundMessage(
+                business_id="nope", sender_phone=CUSTOMER, input_type=InputType.TEXT, text="hi", received_at=T0
+            )
+        )
