@@ -75,7 +75,8 @@ class Store(Protocol):
     def find_statement_credit(self, business_id: str, upi_ref: str) -> ExtractedPayment | None: ...
 
     def claim_payment_ref(self, business_id: str, payment_ref: str, approval_id: str) -> bool:
-        """Atomically bind a bank credit to one approval. True if newly claimed or already claimed by this approval."""
+        """Atomically bind a bank credit to one approval. True if newly claimed, already claimed by this approval, or
+        the current holder ended without applying money (REJECTED, NEEDS_INFO, TIMED_OUT), in which case it is taken over."""
         ...
 
     def append_log(self, record: LogRecord) -> None: ...
