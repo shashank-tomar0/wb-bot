@@ -232,7 +232,7 @@ def test_case4_ambiguous_payer_gets_a_question_and_nothing_is_sent_to_the_owner(
 
     assert world.approval_ids() == []
     [question] = world.texts_to(CUSTOMER)
-    assert "INV-2234" in question and "which invoice" in question
+    assert "Is this payment for invoice INV-2234?" in question
     assert "INV-2235" not in question  # not the sender's invoice (WB-24)
     assert world.invoice().amount_paid == 0 and world.invoice("INV-2235").amount_paid == 0
 

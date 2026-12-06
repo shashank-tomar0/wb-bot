@@ -273,3 +273,43 @@ def test_owner_prompt_without_statement_has_no_bank_line():
     payment = ExtractedPayment(amount=150000)
     text = REPLIES.owner_approval_prompt(decision(Action.MARK_PAID), payment, invoice())
     assert "Bank statement" not in text
+
+
+ONE_CANDIDATE_QUESTION = {
+    Language.ENGLISH: "Is this payment for invoice INV-7?",
+    Language.HINDI: "क्या यह पेमेंट बिल INV-7 का है?",
+    Language.HINGLISH: "Kya yeh payment bill INV-7 ka hai?",
+}
+MANY_INVOICES = {
+    Language.ENGLISH: "more than one",
+    Language.HINDI: "एक से ज़्यादा",
+    Language.HINGLISH: "ek se zyada",
+}
+
+
+@pytest.mark.parametrize("language", list(Language))
+def test_clarification_with_one_candidate_asks_about_that_invoice(language):
+    d = decision(Action.ASK_CLARIFICATION, amount=25000, invoice_id=None)
+    text = REPLIES.customer_reply(d, language, None, candidates=["INV-7"])
+    assert ONE_CANDIDATE_QUESTION[language] in text
+    assert "₹25,000" in text
+    assert MANY_INVOICES[language] not in text
+
+
+@pytest.mark.parametrize("language", list(Language))
+def test_clarification_with_several_candidates_says_there_are_several(language):
+    d = decision(Action.ASK_CLARIFICATION, amount=25000, invoice_id=None)
+    text = REPLIES.customer_reply(d, language, None, candidates=["INV-7", "INV-9"])
+    assert MANY_INVOICES[language] in text
+
+
+@pytest.mark.parametrize("action", [Action.MARK_PAID, Action.FLAG_MISMATCH])
+def test_owner_prompt_omits_reminder_tone_where_no_reminder_goes_out(action):
+    text = REPLIES.owner_approval_prompt(decision(action, tone=Tone.FINAL), ExtractedPayment(amount=150000), invoice())
+    assert "Reminder tone" not in text
+
+
+def test_owner_prompt_keeps_reminder_tone_on_partial_payment():
+    d = decision(Action.MARK_PARTIAL, amount=50000, tone=Tone.FIRM)
+    text = REPLIES.owner_approval_prompt(d, ExtractedPayment(amount=50000), partial_invoice())
+    assert "Reminder tone: firm" in text
