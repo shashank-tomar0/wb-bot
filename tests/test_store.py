@@ -402,3 +402,77 @@ def test_concurrent_claims_on_one_ref_have_exactly_one_winner(db_path, shared):
     assert sorted(results.values()) == [False, True]
     winner = next(aid for aid, won in results.items() if won)
     assert SqliteStore(db_path).claim_payment_ref("biz_1", "123456789012", winner) is True
+
+
+DEAD = [ApprovalStatus.REJECTED, ApprovalStatus.NEEDS_INFO, ApprovalStatus.TIMED_OUT]
+
+
+def claimed_by_approval(store: SqliteStore, status: ApprovalStatus | None = None) -> str:
+    holder = store.create_approval("biz_1", pending())
+    assert store.claim_payment_ref("biz_1", "123456789012", holder) is True
+    if status is not None:
+        assert store.resolve_approval(holder, status, "+919800000009") is True
+    return holder
+
+
+@pytest.mark.parametrize("status", DEAD)
+def test_claim_held_by_dead_approval_is_taken_over(db_path, status):
+    store = SqliteStore(db_path)
+    old = claimed_by_approval(store, status)
+    new = store.create_approval("biz_1", pending())
+    assert store.claim_payment_ref("biz_1", "123456789012", new) is True
+    assert SqliteStore(db_path).claim_payment_ref("biz_1", "123456789012", new) is True
+    assert SqliteStore(db_path).claim_payment_ref("biz_1", "123456789012", old) is False
+
+
+@pytest.mark.parametrize("status", [None, ApprovalStatus.APPROVED], ids=["pending", "approved"])
+def test_claim_held_by_live_approval_is_never_taken_over(db_path, status):
+    store = SqliteStore(db_path)
+    holder = claimed_by_approval(store, status)
+    new = store.create_approval("biz_1", pending())
+    assert store.claim_payment_ref("biz_1", "123456789012", new) is False
+    assert store.claim_payment_ref("biz_1", "123456789012", holder) is True
+
+
+def test_taken_over_claim_is_kept_once_new_holder_is_approved(db_path):
+    store = SqliteStore(db_path)
+    claimed_by_approval(store, ApprovalStatus.REJECTED)
+    new = store.create_approval("biz_1", pending())
+    assert store.claim_payment_ref("biz_1", "123456789012", new) is True
+    assert store.resolve_approval(new, ApprovalStatus.APPROVED, "+919800000009") is True
+    third = store.create_approval("biz_1", pending())
+    assert store.claim_payment_ref("biz_1", "123456789012", third) is False
+
+
+@pytest.mark.parametrize("shared", [True, False], ids=["shared_connection", "separate_connections"])
+def test_concurrent_takeovers_of_a_dead_claim_have_exactly_one_winner(db_path, shared):
+    claimed_by_approval(SqliteStore(db_path), ApprovalStatus.TIMED_OUT)
+    stores = [SqliteStore(db_path)] * 2 if shared else [SqliteStore(db_path), SqliteStore(db_path)]
+    contenders = [s.create_approval("biz_1", pending()) for s in stores]
+    barrier = threading.Barrier(2)
+    results: dict[str, bool] = {}
+    errors: list[BaseException] = []
+
+    def claim(store: SqliteStore, approval_id: str) -> None:
+        try:
+            barrier.wait()
+            results[approval_id] = store.claim_payment_ref("biz_1", "123456789012", approval_id)
+        except BaseException as e:  # surfaced below
+            errors.append(e)
+
+    old_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=claim, args=pair) for pair in zip(stores, contenders, strict=True)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(old_interval)
+    assert errors == []
+    assert sorted(results.values()) == [False, True]
+    winner = next(aid for aid, won in results.items() if won)
+    loser = next(aid for aid, won in results.items() if not won)
+    assert SqliteStore(db_path).claim_payment_ref("biz_1", "123456789012", winner) is True
+    assert SqliteStore(db_path).claim_payment_ref("biz_1", "123456789012", loser) is False
