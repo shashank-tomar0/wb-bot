@@ -10,6 +10,7 @@ from app.domain import (
     Action,
     ApprovalRecord,
     ApprovalStatus,
+    BalanceChangedError,
     BusinessRules,
     Decision,
     ExtractedPayment,
@@ -155,7 +156,13 @@ class Pipeline:
         if applied and not self._claim(approval, trace, sender):
             return
         if applied:
-            invoice = self.store.apply_payment(business_id, invoice.invoice_id, decision.amount)
+            try:
+                invoice = self.store.apply_payment(
+                    business_id, invoice.invoice_id, decision.amount, expected_balance=invoice.balance
+                )
+            except BalanceChangedError:
+                self._refuse_stale(approval, self.store.get_invoice(business_id, invoice.invoice_id), trace, sender)
+                return
         self._log(trace, "payment_applied" if applied else "approved", ApprovalStatus.APPROVED, approver=sender)
 
         if approval.customer_phone:
@@ -384,6 +391,12 @@ class Pipeline:
                 return True
             if decision.action == Action.MARK_PARTIAL and 0 < amount < balance:
                 return True
+        self._refuse_stale(approval, invoice, trace, approver)
+        return False
+
+    def _refuse_stale(self, approval: ApprovalRecord, invoice: Invoice | None, trace: _Trace, approver: str) -> None:
+        decision = approval.decision
+        balance = invoice.balance if invoice else None
         numbers = {
             "applied": False,
             "decision_action": decision.action,
@@ -399,7 +412,6 @@ class Pipeline:
             f"Not applied: {approval.approval_id} was for {_inr(decision.amount)} on {decision.invoice_id} but "
             f"{now}, so no payment was recorded.",
         )
-        return False
 
     def _within_bank_credit(self, approval: ApprovalRecord, trace: _Trace, approver: str) -> bool:
         """Never apply more than the bank credited for this ref, whatever the decision says."""

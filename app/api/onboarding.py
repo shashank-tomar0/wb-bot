@@ -17,7 +17,7 @@ from html import escape
 from fastapi import APIRouter, Depends, Request, UploadFile
 from fastapi.responses import HTMLResponse
 
-from app.api.auth import ADMIN_COOKIE, admin_guard
+from app.api.auth import admin_guard, remember_admin
 from app.config import get_settings
 from app.domain import BusinessRules, Invoice, InvoiceStatus
 from app.phones import normalise_phone
@@ -51,7 +51,7 @@ def onboarding_router(store: Store, *, admin_token: str, business_id: str | None
     def form(request: Request) -> HTMLResponse:
         response = HTMLResponse(_page(_form_values(store.get_rules(biz))))
         if "token" in request.query_params:
-            response.set_cookie(ADMIN_COOKIE, admin_token, httponly=True, samesite="strict", path="/")
+            remember_admin(response, admin_token)
         return response
 
     @router.post("/onboarding/rules", response_class=HTMLResponse)
