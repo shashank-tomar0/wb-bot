@@ -338,3 +338,67 @@ def test_statement_credit_without_upi_ref_is_skipped(db_path):
     store = SqliteStore(db_path)
     store.save_statement_credits("biz_1", [credit(None), credit("111111111111")])
     assert store.find_statement_credit("biz_1", "111111111111") == credit("111111111111")
+
+
+def test_approval_payment_ref_round_trips(db_path):
+    approval = pending().model_copy(update={"payment_ref": "123456789012"})
+    aid = SqliteStore(db_path).create_approval("biz_1", approval)
+    assert SqliteStore(db_path).get_approval(aid).payment_ref == "123456789012"
+
+
+def test_first_claim_on_a_payment_ref_wins(db_path):
+    store = SqliteStore(db_path)
+    assert store.claim_payment_ref("biz_1", "123456789012", "apr_a") is True
+    assert store.claim_payment_ref("biz_1", "123456789012", "apr_b") is False
+
+
+def test_reclaim_by_the_same_approval_is_true(db_path):
+    assert SqliteStore(db_path).claim_payment_ref("biz_1", "123456789012", "apr_a") is True
+    assert SqliteStore(db_path).claim_payment_ref("biz_1", "123456789012", "apr_a") is True
+
+
+def test_claim_survives_reconnect(db_path):
+    assert SqliteStore(db_path).claim_payment_ref("biz_1", "123456789012", "apr_a") is True
+    assert SqliteStore(db_path).claim_payment_ref("biz_1", "123456789012", "apr_b") is False
+
+
+def test_claims_are_scoped_per_business(db_path):
+    store = SqliteStore(db_path)
+    assert store.claim_payment_ref("biz_1", "123456789012", "apr_a") is True
+    assert store.claim_payment_ref("biz_2", "123456789012", "apr_b") is True
+
+
+def test_claims_are_scoped_per_ref(db_path):
+    store = SqliteStore(db_path)
+    assert store.claim_payment_ref("biz_1", "111111111111", "apr_a") is True
+    assert store.claim_payment_ref("biz_1", "222222222222", "apr_b") is True
+
+
+@pytest.mark.parametrize("shared", [True, False], ids=["shared_connection", "separate_connections"])
+def test_concurrent_claims_on_one_ref_have_exactly_one_winner(db_path, shared):
+    stores = [SqliteStore(db_path)] * 2 if shared else [SqliteStore(db_path), SqliteStore(db_path)]
+    barrier = threading.Barrier(2)
+    results: dict[str, bool] = {}
+    errors: list[BaseException] = []
+
+    def claim(store: SqliteStore, approval_id: str) -> None:
+        try:
+            barrier.wait()
+            results[approval_id] = store.claim_payment_ref("biz_1", "123456789012", approval_id)
+        except BaseException as e:  # surfaced below
+            errors.append(e)
+
+    old_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=claim, args=(s, f"apr_{i}")) for i, s in enumerate(stores)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(old_interval)
+    assert errors == []
+    assert sorted(results.values()) == [False, True]
+    winner = next(aid for aid, won in results.items() if won)
+    assert SqliteStore(db_path).claim_payment_ref("biz_1", "123456789012", winner) is True

@@ -54,6 +54,12 @@ CREATE TABLE IF NOT EXISTS statement_credits (
     data TEXT NOT NULL,
     PRIMARY KEY (business_id, upi_ref)
 );
+CREATE TABLE IF NOT EXISTS payment_claims (
+    business_id TEXT NOT NULL,
+    payment_ref TEXT NOT NULL,
+    approval_id TEXT NOT NULL,
+    PRIMARY KEY (business_id, payment_ref)
+);
 """
 
 
@@ -180,6 +186,18 @@ class SqliteStore:
             "SELECT data FROM statement_credits WHERE business_id = ? AND upi_ref = ?", (business_id, upi_ref)
         )
         return ExtractedPayment.model_validate_json(rows[0]["data"]) if rows else None
+
+    def claim_payment_ref(self, business_id: str, payment_ref: str, approval_id: str) -> bool:
+        with self._write() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO payment_claims (business_id, payment_ref, approval_id) VALUES (?, ?, ?)",
+                (business_id, payment_ref, approval_id),
+            )
+            owner = conn.execute(
+                "SELECT approval_id FROM payment_claims WHERE business_id = ? AND payment_ref = ?",
+                (business_id, payment_ref),
+            ).fetchone()
+        return owner["approval_id"] == approval_id
 
     def append_log(self, record: LogRecord) -> None:
         with self._write() as conn:
