@@ -72,6 +72,7 @@ class FakeStore:
         self.log: list[LogRecord] = []
         self.seen: set[str] = set()
         self.credits: dict[tuple[str, str], ExtractedPayment] = {}
+        self.claims: dict[tuple[str, str], str] = {}
         self._ids = itertools.count(1)
 
     def get_rules(self, business_id):
@@ -131,6 +132,10 @@ class FakeStore:
 
     def find_statement_credit(self, business_id, upi_ref):
         return self.credits.get((business_id, upi_ref))
+
+    def claim_payment_ref(self, business_id, payment_ref, approval_id):
+        owner = self.claims.setdefault((business_id, payment_ref), approval_id)
+        return owner == approval_id
 
     def append_log(self, record):
         self.log.append(record)
