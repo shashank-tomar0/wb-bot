@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     sie_extract_model: str = "fastino/gliner2-large-v1"
     sie_stt_model: str = "openai/whisper-large-v3-turbo"
     sie_embed_model: str = "BAAI/bge-m3"
+    # Twilio drops a webhook after 15 s; trial mode answers inside that request, so cap each SIE call well below it.
+    sie_timeout_s: float = 10.0
     sie_rerank_model: str = "Qwen/Qwen3-Reranker-0.6B"
 
     twilio_account_sid: str = ""
