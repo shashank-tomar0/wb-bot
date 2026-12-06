@@ -1,25 +1,35 @@
 """SIE speech-to-text for WhatsApp voice notes.
 
-WhatsApp sends voice notes as audio/ogg (opus). SIE speech models take one `audio` item on `extract` and return
-the transcript in `result["data"]["text"]`. Parakeet reads 16 kHz mono wav, so anything that is not already wav
-is converted with ffmpeg first;
-16 kHz mono 16-bit wav is sent as is.
+WhatsApp sends voice notes as audio/ogg (opus). SIE speech models take one `audio` item on `extract`
+(`{"data": <original bytes>, "format": <file extension>}`) and return the transcript in `result["data"]["text"]`.
+The default model, Whisper (openai/whisper-large-v3-turbo), reads ogg, mp3, m4a, wav and webm, so those are sent
+as is. Any other content type (e.g. audio/amr, audio/3gpp) is converted with ffmpeg to 16 kHz mono wav first.
 
-Runtime dependency: the `ffmpeg` binary on PATH (e.g. `apt install ffmpeg`). 16 kHz mono wav input skips it.
+Runtime dependency: the `ffmpeg` binary on PATH (e.g. `apt install ffmpeg`), only for content types outside
+`_DIRECT_FORMATS`.
 """
 
 from __future__ import annotations
 
-import io
 import shutil
 import subprocess
 import tempfile
-import wave
 from pathlib import Path
 
 from sie_sdk import SIEClient
 
-_WAV_CONTENT_TYPES = {"audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"}
+# content type (lowercase, parameters stripped) -> SIE audio format the model reads without conversion
+_DIRECT_FORMATS = {
+    "audio/ogg": "ogg",
+    "audio/mpeg": "mp3",
+    "audio/mp4": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/vnd.wave": "wav",
+    "audio/webm": "webm",
+}
 
 
 class TranscriptionError(RuntimeError):
@@ -42,8 +52,10 @@ class SieTranscriber:
     def transcribe(self, audio: bytes, content_type: str) -> str:
         if not audio:
             raise TranscriptionError("empty audio")
-        wav = audio if _is_16k_mono_wav(audio, content_type) else self._to_wav(audio)
-        result = self._client.extract(self._model, {"audio": {"data": wav, "format": "wav"}})
+        fmt = _DIRECT_FORMATS.get(content_type.split(";", 1)[0].strip().lower())
+        if fmt is None:
+            audio, fmt = self._to_wav(audio), "wav"
+        result = self._client.extract(self._model, {"audio": {"data": audio, "format": fmt}})
         error = result.get("error")
         if error:
             raise TranscriptionError(f"SIE {self._model} failed: {error.get('code')}: {error.get('message')}")
@@ -56,7 +68,7 @@ class SieTranscriber:
         binary = shutil.which(self._ffmpeg)
         if binary is None:
             raise FfmpegNotFoundError(
-                f"ffmpeg not found ({self._ffmpeg!r}); install it to transcribe non-wav voice notes, "
+                f"ffmpeg not found ({self._ffmpeg!r}); install it to convert audio the model cannot read, "
                 "e.g. `apt install ffmpeg`"
             )
         with tempfile.TemporaryDirectory() as tmp:
@@ -71,13 +83,3 @@ class SieTranscriber:
                 detail = proc.stderr.decode(errors="replace").strip()[-500:]
                 raise TranscriptionError(f"ffmpeg could not convert audio (exit {proc.returncode}): {detail}")
             return out.read_bytes()
-
-
-def _is_16k_mono_wav(audio: bytes, content_type: str) -> bool:
-    if content_type.split(";", 1)[0].strip().lower() not in _WAV_CONTENT_TYPES:
-        return False
-    try:
-        with wave.open(io.BytesIO(audio)) as w:
-            return (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 1, 2)
-    except (wave.Error, EOFError):
-        return False
