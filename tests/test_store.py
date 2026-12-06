@@ -564,3 +564,97 @@ def test_concurrent_takeovers_of_a_dead_claim_have_exactly_one_winner(db_path, s
     loser = next(aid for aid, won in results.items() if not won)
     assert SqliteStore(db_path).claim_payment_ref("biz_1", "123456789012", winner) is True
     assert SqliteStore(db_path).claim_payment_ref("biz_1", "123456789012", loser) is False
+
+
+def test_take_outbound_returns_held_bodies_oldest_first_then_empties(db_path):
+    store = SqliteStore(db_path)
+    store.enqueue_outbound("biz_1", "+919800000001", "first", "text")
+    store.enqueue_outbound("biz_1", "+919800000001", "second", "approval", "apr_1")
+    assert store.take_outbound("biz_1", "+919800000001") == ["first", "second"]
+    assert store.take_outbound("biz_1", "+919800000001") == []
+    assert store.outbound("biz_1") == []
+
+
+def test_take_outbound_with_nothing_held_is_empty(db_path):
+    assert SqliteStore(db_path).take_outbound("biz_1", "+919800000001") == []
+
+
+def test_take_outbound_only_takes_that_phone_and_business(db_path):
+    store = SqliteStore(db_path)
+    store.enqueue_outbound("biz_1", "+919800000001", "mine", "text")
+    store.enqueue_outbound("biz_1", "+919800000002", "other phone", "text")
+    store.enqueue_outbound("biz_2", "+919800000001", "other business", "text")
+    assert store.take_outbound("biz_1", "+919800000001") == ["mine"]
+    assert [m["body"] for m in store.outbound("biz_1")] == ["other phone"]
+    assert store.take_outbound("biz_2", "+919800000001") == ["other business"]
+
+
+def test_outbound_lists_held_messages_without_removing_them(db_path):
+    store = SqliteStore(db_path)
+    store.enqueue_outbound("biz_1", "+919800000009", "Approve INV-1?", "approval", "apr_1")
+    store.enqueue_outbound("biz_1", "+919800000001", "Payment received", "text")
+    held = store.outbound("biz_1")
+    assert [{k: m[k] for k in ("to", "body", "kind", "approval_id")} for m in held] == [
+        {"to": "+919800000009", "body": "Approve INV-1?", "kind": "approval", "approval_id": "apr_1"},
+        {"to": "+919800000001", "body": "Payment received", "kind": "text", "approval_id": None},
+    ]
+    assert all(datetime.fromisoformat(m["created_at"]).tzinfo is not None for m in held)
+    assert len(store.outbound("biz_1")) == 2
+
+
+def test_outbound_filters_by_phone_and_business(db_path):
+    store = SqliteStore(db_path)
+    store.enqueue_outbound("biz_1", "+919800000001", "a", "text")
+    store.enqueue_outbound("biz_1", "+919800000002", "b", "text")
+    store.enqueue_outbound("biz_2", "+919800000001", "c", "text")
+    assert [m["body"] for m in store.outbound("biz_1", "+919800000001")] == ["a"]
+    assert [m["body"] for m in store.outbound("biz_1")] == ["a", "b"]
+
+
+def test_outbox_survives_reconnect(db_path):
+    SqliteStore(db_path).enqueue_outbound("biz_1", "+919800000001", "held", "text")
+    assert [m["body"] for m in SqliteStore(db_path).outbound("biz_1")] == ["held"]
+    assert SqliteStore(db_path).take_outbound("biz_1", "+919800000001") == ["held"]
+    assert SqliteStore(db_path).outbound("biz_1") == []
+
+
+@pytest.mark.parametrize("shared", [True, False], ids=["shared_connection", "separate_connections"])
+def test_concurrent_takes_for_one_phone_get_disjoint_sets_covering_everything(db_path, shared):
+    stores = [SqliteStore(db_path)] * 2 if shared else [SqliteStore(db_path), SqliteStore(db_path)]
+    bodies = [f"msg {i}" for i in range(50)]
+    barrier = threading.Barrier(3)
+    taken: list[list[str]] = [[], []]
+    errors: list[BaseException] = []
+
+    def enqueue() -> None:
+        try:
+            barrier.wait()
+            for b in bodies:
+                stores[0].enqueue_outbound("biz_1", "+919800000001", b, "text")
+        except BaseException as e:  # surfaced below
+            errors.append(e)
+
+    def take(i: int) -> None:
+        try:
+            barrier.wait()
+            for _ in range(200):
+                taken[i].extend(stores[i].take_outbound("biz_1", "+919800000001"))
+        except BaseException as e:  # surfaced below
+            errors.append(e)
+
+    old_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=enqueue), *(threading.Thread(target=take, args=(i,)) for i in (0, 1))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(old_interval)
+    assert errors == []
+    rest = SqliteStore(db_path).take_outbound("biz_1", "+919800000001")
+    assert set(taken[0]).isdisjoint(taken[1])
+    assert sorted(taken[0] + taken[1] + rest) == sorted(bodies)
+    for got in taken:
+        assert got == sorted(got, key=bodies.index)
