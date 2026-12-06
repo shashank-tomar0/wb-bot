@@ -108,9 +108,10 @@ def test_rejected_invoice_upload_saves_nothing(anon, store):
     assert store.invoices == {}
 
 
-def test_query_token_sets_strict_http_only_admin_cookie(anon):
-    r = anon.get("/onboarding", params={"token": TOKEN})
-    assert r.status_code == 200
+def test_query_token_sets_strict_http_only_admin_cookie_and_redirects_to_the_bare_form(anon):
+    r = anon.get("/onboarding", params={"token": TOKEN}, follow_redirects=False)
+    assert r.status_code == 303
+    assert r.headers["location"] == "/onboarding"
     cookie = r.headers["set-cookie"]
     assert cookie.startswith(f"{ADMIN_COOKIE}={TOKEN};")
     assert "HttpOnly" in cookie

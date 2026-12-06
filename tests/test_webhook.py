@@ -78,6 +78,19 @@ def settings(**overrides) -> Settings:
     return Settings(_env_file=None, **(values | overrides))
 
 
+WORLDS: list[World] = []
+
+
+@pytest.fixture(autouse=True)
+def every_decision_record_has_a_rule_reason():
+    """Spec 5.5: across every scenario in this file, a log record that carries a decision says why the rule fired."""
+    WORLDS.clear()
+    yield
+    for world in WORLDS:
+        missing = [(r.step, r.rule_applied) for r in world.store.logs(BIZ) if r.decision and not r.rule_reason]
+        assert not missing, f"records with a decision but no rule_reason: {missing}"
+
+
 class World:
     def __init__(
         self,
@@ -125,6 +138,7 @@ class World:
             clock=self.clock,
         )
         self.start()
+        WORLDS.append(self)
 
     def start(self) -> None:
         """A new app process over the same store and adapters; entering the client runs the lifespan (rule seeding)."""
@@ -537,7 +551,10 @@ def test_admin_token_works_as_header_or_query(path):
     world = World()
 
     assert world.client.get(path, headers={"X-Admin-Token": ADMIN}).status_code == 200
-    assert world.client.get(f"{path}?token={ADMIN}").status_code == 200
+    bootstrap = world.client.get(f"{path}?token={ADMIN}", follow_redirects=False)
+    assert bootstrap.status_code == 303
+    assert bootstrap.headers["location"] == path
+    assert "Secure" in bootstrap.headers["set-cookie"]
 
 
 def test_twilio_webhook_needs_no_admin_token():

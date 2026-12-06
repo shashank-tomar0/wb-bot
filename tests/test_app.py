@@ -103,15 +103,30 @@ def test_logs_page_opened_with_query_token_sets_the_admin_cookie_for_later_reque
     settings = Settings(_env_file=None, admin_token="s3cret")
     client = TestClient(create_app(settings, deps=Deps(store=SqliteStore(":memory:"), messenger=FakeMessenger())))
 
-    page = client.get("/logs", params={"token": "s3cret"})
+    bootstrap = client.get("/logs", params={"token": "s3cret"}, follow_redirects=False)
 
-    assert page.status_code == 200
-    cookie = page.headers["set-cookie"]
+    assert bootstrap.status_code == 303
+    assert bootstrap.headers["location"] == "/logs"
+    cookie = bootstrap.headers["set-cookie"]
     assert cookie.startswith(f"{ADMIN_COOKIE}=s3cret;")
     assert "HttpOnly" in cookie and "SameSite=strict" in cookie and "Path=/" in cookie
+    assert "secure" not in cookie.lower()
+    page = client.get("/logs")
+    assert page.status_code == 200
     assert "s3cret" not in page.text
     assert client.get("/logs.json").status_code == 200
     assert client.get("/onboarding").status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/logs", "/logs.json", "/approvals", "/onboarding"])
+def test_admin_cookie_is_secure_when_the_public_url_is_https(path):
+    settings = Settings(_env_file=None, admin_token="s3cret", public_base_url="https://bot.example.com")
+    client = TestClient(create_app(settings, deps=Deps(store=SqliteStore(":memory:"), messenger=FakeMessenger())))
+
+    bootstrap = client.get(path, params={"token": "s3cret"}, follow_redirects=False)
+
+    assert bootstrap.status_code == 303
+    assert "Secure" in bootstrap.headers["set-cookie"]
 
 
 def test_logs_page_with_header_token_sets_no_cookie():

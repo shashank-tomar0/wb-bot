@@ -17,7 +17,7 @@ from html import escape
 from fastapi import APIRouter, Depends, Request, UploadFile
 from fastapi.responses import HTMLResponse
 
-from app.api.auth import admin_guard, remember_admin
+from app.api.auth import admin_guard
 from app.config import get_settings
 from app.domain import BusinessRules, Invoice, InvoiceStatus
 from app.phones import normalise_phone
@@ -37,22 +37,22 @@ class _Invalid(ValueError):
     pass
 
 
-def onboarding_router(store: Store, *, admin_token: str, business_id: str | None = None) -> APIRouter:
+def onboarding_router(
+    store: Store, *, admin_token: str, business_id: str | None = None, secure_cookie: bool = False
+) -> APIRouter:
     """Every route needs `admin_token` (WB-11 admin endpoints) as header `X-Admin-Token`, the admin cookie or `?token=`.
 
-    GET /onboarding?token= sets the admin cookie so the forms post without the token in their URLs.
+    GET /onboarding?token= sets the admin cookie (Secure when `secure_cookie`) and redirects to /onboarding, so the
+    forms post without the token in their URLs.
     An empty `admin_token` refuses every route with 503. The app passes `settings.admin_token.get_secret_value()`.
     `business_id` defaults to Settings.business_id (single business per deployment).
     """
     biz = business_id or get_settings().business_id
-    router = APIRouter(dependencies=[Depends(admin_guard(admin_token))])
+    router = APIRouter(dependencies=[Depends(admin_guard(admin_token, secure_cookie=secure_cookie))])
 
     @router.get("/onboarding", response_class=HTMLResponse)
-    def form(request: Request) -> HTMLResponse:
-        response = HTMLResponse(_page(_form_values(store.get_rules(biz))))
-        if "token" in request.query_params:
-            remember_admin(response, admin_token)
-        return response
+    def form() -> HTMLResponse:
+        return HTMLResponse(_page(_form_values(store.get_rules(biz))))
 
     @router.post("/onboarding/rules", response_class=HTMLResponse)
     async def save_rules(request: Request) -> HTMLResponse:
