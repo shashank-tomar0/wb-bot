@@ -2,7 +2,8 @@ import re
 
 from app.domain import Language
 
-DEVANAGARI = re.compile(r"[\u0900-\u097F]")
+# Devanagari letters only. Devanagari digits (U+0966-U+096F) appear in any-language payment texts.
+DEVANAGARI = re.compile(r"[\u0904-\u0939\u093D\u0950\u0958-\u0961\u0971-\u097F]")
 WORD = re.compile(r"[a-z]+")
 HINGLISH_MARKERS = frozenset(
     {

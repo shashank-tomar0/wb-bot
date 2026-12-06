@@ -5,7 +5,7 @@ import pytest
 from app.config import get_settings
 from app.domain import Language
 from app.ports import PaymentExtractor
-from app.sie.extractor import LABELS, SieExtractor
+from app.sie.extractor import LABELS, SieExtractionError, SieExtractor
 
 MODEL = "urchade/gliner_multi-v2.1"
 
@@ -18,13 +18,17 @@ def entity(text: str, span: str, label: str, score: float = 0.9) -> dict:
 class StubClient:
     """Returns a recorded SIE ExtractResult for a single item."""
 
-    def __init__(self, entities: list[dict]):
+    def __init__(self, entities: list[dict], error: dict | None = None):
         self.entities = entities
+        self.error = error
         self.calls: list[tuple] = []
 
     def extract(self, model, items, *, labels=None, **kwargs):
         self.calls.append((model, items, labels))
-        return {"model": model, "id": "item-0", "entities": self.entities}
+        result = {"model": model, "id": "item-0", "entities": self.entities}
+        if self.error:
+            result["error"] = self.error
+        return result
 
 
 def run(text: str, *entities: tuple) -> tuple:
@@ -77,6 +81,11 @@ def test_sie_entities_are_kept_for_audit():
         ("INR 1,50,000", 150000),
         ("१५०००", 15000),
         ("₹१५,०००", 15000),
+        ("1.5 lakh", 150000),
+        ("2 lac", 200000),
+        ("₹3 lakhs", 300000),
+        ("1 crore", 10000000),
+        ("2.5 cr", 25000000),
     ],
 )
 def test_amount_normalisation(span, expected):
@@ -157,6 +166,29 @@ def test_fallback_amount_ignores_invoice_and_upi_numbers():
     assert payment.amount == 15000
 
 
+def test_sie_item_error_raises_instead_of_falling_back():
+    client = StubClient([], error={"code": "model_unavailable", "message": "worker down"})
+    with pytest.raises(SieExtractionError) as excinfo:
+        SieExtractor(client, MODEL).extract("paid ₹15,000 for bill 2234")
+    assert excinfo.value.code == "model_unavailable"
+    assert excinfo.value.message == "worker down"
+    assert "model_unavailable" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["9876543210 se 15000 bheja", "+91 9876543210 se 15000 bheja", "+919876543210 se 15000 bheja"],
+)
+def test_fallback_amount_ignores_mobile_numbers(text):
+    payment, _ = run(text)
+    assert payment.amount == 15000
+
+
+def test_fallback_amount_understands_lakh():
+    payment, _ = run("maine 1.5 lakh bheje")
+    assert payment.amount == 150000
+
+
 def test_fallback_handles_devanagari_digits():
     payment, _ = run("मैंने १५००० भेज दिए")
     assert payment.amount == 15000
@@ -194,4 +226,5 @@ def test_live_sie_extract_spec_example():
     assert payment.amount == 15000
     assert payment.invoice_ref == "INV-2234"
     assert payment.language == Language.HINGLISH
-    assert any(e["source"] == "sie" for e in payment.entities)
+    sources = {e["label"]: e["source"] for e in payment.entities if e["label"] in ("amount", "invoice number")}
+    assert sources == {"amount": "sie", "invoice number": "sie"}

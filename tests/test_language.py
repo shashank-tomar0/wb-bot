@@ -15,6 +15,8 @@ from app.language import detect_language
         ("I paid 15000 for invoice 2234", Language.ENGLISH),
         ("Paid the karate class fee", Language.ENGLISH),
         ("", Language.ENGLISH),
+        ("paid १५००० for invoice २२३४", Language.ENGLISH),
+        ("maine १५००० bhej diya", Language.HINGLISH),
     ],
 )
 def test_detect_language(text, expected):
