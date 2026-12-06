@@ -280,6 +280,12 @@ def test_logs_round_trip_in_order_per_business(db_path):
     assert [r.step for r in SqliteStore(db_path).logs("biz_2")] == ["other"]
 
 
+def test_log_rule_reason_round_trips(db_path):
+    record = log_record("biz_1", "decide").model_copy(update={"rule_reason": "paid 1000.00 == balance 1000.00"})
+    SqliteStore(db_path).append_log(record)
+    assert SqliteStore(db_path).logs("biz_1") == [record]
+
+
 def test_sqlite_store_has_every_port_method_with_matching_parameters():
     for name, proto_fn in vars(ports.Store).items():
         if name.startswith("_") or not callable(proto_fn):
@@ -323,10 +329,23 @@ def test_unknown_statement_credit_is_none(db_path):
     assert SqliteStore(db_path).find_statement_credit("biz_1", "999999999999") is None
 
 
-def test_resaving_statement_credit_replaces_it(db_path):
+def test_reuploaded_statement_credit_keeps_the_first_amount(db_path):
     SqliteStore(db_path).save_statement_credits("biz_1", [credit("111111111111", 1000.0)])
-    SqliteStore(db_path).save_statement_credits("biz_1", [credit("111111111111", 750.0)])
-    assert SqliteStore(db_path).find_statement_credit("biz_1", "111111111111").amount == 750.0
+    SqliteStore(db_path).save_statement_credits("biz_1", [credit("111111111111", 750.0), credit("222222222222", 500.0)])
+    store = SqliteStore(db_path)
+    assert store.find_statement_credit("biz_1", "111111111111") == credit("111111111111", 1000.0)
+    assert store.find_statement_credit("biz_1", "222222222222") == credit("222222222222", 500.0)
+
+
+def test_reupload_leaves_a_claimed_credit_and_its_claim_untouched(db_path):
+    store = SqliteStore(db_path)
+    store.save_statement_credits("biz_1", [credit("123456789012", 1000.0)])
+    holder = claimed_by_approval(store, ApprovalStatus.APPROVED)
+    SqliteStore(db_path).save_statement_credits("biz_1", [credit("123456789012", 5000.0)])
+    fresh = SqliteStore(db_path)
+    assert fresh.find_statement_credit("biz_1", "123456789012") == credit("123456789012", 1000.0)
+    assert fresh.claim_payment_ref("biz_1", "123456789012", holder) is True
+    assert fresh.claim_payment_ref("biz_1", "123456789012", fresh.create_approval("biz_1", pending())) is False
 
 
 def test_statement_credits_of_another_business_never_leak(db_path):
