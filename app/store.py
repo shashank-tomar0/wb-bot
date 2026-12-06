@@ -7,6 +7,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from app.domain import (
@@ -61,6 +62,16 @@ CREATE TABLE IF NOT EXISTS payment_claims (
     approval_id TEXT NOT NULL,
     PRIMARY KEY (business_id, payment_ref)
 );
+CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    business_id TEXT NOT NULL,
+    to_phone TEXT NOT NULL,
+    body TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    approval_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS outbox_business_phone ON outbox (business_id, to_phone, id);
 """
 
 # Holders that ended without applying money; their claim on a bank credit can be taken over.
@@ -214,6 +225,41 @@ class SqliteStore:
                 (business_id, payment_ref),
             ).fetchone()
         return owner["approval_id"] == approval_id
+
+    def enqueue_outbound(self, business_id: str, to: str, body: str, kind: str, approval_id: str | None = None) -> None:
+        with self._write() as conn:
+            conn.execute(
+                "INSERT INTO outbox (business_id, to_phone, body, kind, approval_id, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (business_id, to, body, kind, approval_id, datetime.now(UTC).isoformat()),
+            )
+
+    def take_outbound(self, business_id: str, to: str) -> list[str]:
+        # Select and delete in one BEGIN IMMEDIATE transaction: two takers never both get the same message.
+        with self._write() as conn:
+            rows = conn.execute(
+                "SELECT id, body FROM outbox WHERE business_id = ? AND to_phone = ? ORDER BY id", (business_id, to)
+            ).fetchall()
+            conn.executemany("DELETE FROM outbox WHERE id = ?", [(r["id"],) for r in rows])
+        return [r["body"] for r in rows]
+
+    def outbound(self, business_id: str, to: str | None = None) -> list[dict]:
+        sql = "SELECT to_phone, body, kind, approval_id, created_at FROM outbox WHERE business_id = ?"
+        params: tuple = (business_id,)
+        if to is not None:
+            sql += " AND to_phone = ?"
+            params += (to,)
+        rows = self._read(sql + " ORDER BY id", params)
+        return [
+            {
+                "to": r["to_phone"],
+                "body": r["body"],
+                "kind": r["kind"],
+                "approval_id": r["approval_id"],
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
 
     def append_log(self, record: LogRecord) -> None:
         with self._write() as conn:
