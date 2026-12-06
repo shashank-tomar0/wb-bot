@@ -1,0 +1,64 @@
+import subprocess
+import sys
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.domain import BusinessRules
+from app.main import Deps, create_app
+from app.store import SqliteStore
+from tests.fakes import FakeMessenger
+
+
+def test_production_app_with_empty_keys_starts_and_reports_unconfigured(tmp_path):
+    settings = Settings(_env_file=None, database_path=str(tmp_path / "wb.sqlite3"))
+
+    with TestClient(create_app(settings)) as client:
+        response = client.get("/healthz")
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "sie": False, "twilio": False}
+
+
+def test_healthz_reports_configured_services(tmp_path):
+    settings = Settings(
+        _env_file=None,
+        database_path=str(tmp_path / "wb.sqlite3"),
+        sie_api_key="sk",
+        twilio_account_sid="AC1",
+        twilio_auth_token="tok",
+    )
+
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/healthz").json() == {"ok": True, "sie": True, "twilio": True}
+
+
+def test_module_level_app_imports_with_empty_keys(tmp_path):
+    env = {"PATH": "", "DATABASE_PATH": str(tmp_path / "wb.sqlite3"), "SIE_API_KEY": "", "TWILIO_AUTH_TOKEN": ""}
+
+    result = subprocess.run(
+        [sys.executable, "-c", "import app.main; print(type(app.main.app).__name__)"],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=Path(__file__).parents[1],
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "FastAPI"
+
+
+def test_startup_seeds_owner_rules_once_and_keeps_existing_rules():
+    store = SqliteStore(":memory:")
+    settings = Settings(_env_file=None, business_id="biz_9", owner_phone="whatsapp:+919800000000")
+
+    with TestClient(create_app(settings, deps=Deps(store=store, messenger=FakeMessenger()))):
+        pass
+    assert store.get_rules("biz_9") == BusinessRules(business_id="biz_9", owner_phone="+919800000000")
+
+    store.save_rules(BusinessRules(business_id="biz_9", owner_phone="+919811111111", approval_timeout_minutes=5))
+    with TestClient(create_app(settings, deps=Deps(store=store, messenger=FakeMessenger()))):
+        pass
+    assert store.get_rules("biz_9").owner_phone == "+919811111111"
+    assert store.get_rules("biz_9").approval_timeout_minutes == 5

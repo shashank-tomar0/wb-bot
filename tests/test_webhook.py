@@ -1,0 +1,489 @@
+"""End to end through the HTTP app: real RuleEngine, Replies and SqliteStore; fakes only for SIE and the messenger."""
+
+from __future__ import annotations
+
+import itertools
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+from twilio.request_validator import RequestValidator
+
+from app.config import Settings
+from app.domain import ExtractedPayment, Invoice, InvoiceStatus, Language
+from app.main import Deps, create_app
+from app.store import SqliteStore
+from tests.fakes import FakeExtractor, FakeMatcher, FakeMessenger, FakeTranscriber
+
+BIZ = "biz_001"
+OWNER = "+919800000000"
+CUSTOMER = "+919811111111"
+TOKEN = "twilio-auth-token"
+ADMIN = "admin-s3cret"
+BASE = "https://bot.example.com"
+IST = timezone(timedelta(hours=5, minutes=30))
+T0 = datetime(2026, 11, 25, 10, 0, tzinfo=IST)
+_sids = itertools.count(1)
+
+
+class Clock:
+    def __init__(self, now: datetime):
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+class RecordingMessenger(FakeMessenger):
+    def __init__(self):
+        super().__init__()
+        self.downloads: list[str] = []
+
+    def download_media(self, url: str) -> bytes:
+        self.downloads.append(url)
+        return super().download_media(url)
+
+
+class BrokenExtractor:
+    def extract(self, text: str) -> ExtractedPayment:
+        raise RuntimeError("SIE extract failed: 503")
+
+
+def settings(**overrides) -> Settings:
+    values = {
+        "twilio_auth_token": TOKEN,
+        "public_base_url": BASE,
+        "admin_token": ADMIN,
+        "business_id": BIZ,
+        "owner_phone": f"whatsapp:{OWNER}",
+        "database_path": ":memory:",
+    }
+    return Settings(_env_file=None, **(values | overrides))
+
+
+class World:
+    def __init__(
+        self,
+        payment: ExtractedPayment | None = None,
+        scores: dict[str, float] | None = None,
+        confident: bool = True,
+        transcript: str = "",
+        extractor=None,
+        **setting_overrides,
+    ):
+        self.store = SqliteStore(":memory:")
+        self.store.upsert_invoices(
+            BIZ,
+            [
+                Invoice(
+                    invoice_id="INV-2234",
+                    customer_name="Rajesh Traders",
+                    customer_phone=CUSTOMER,
+                    amount_due=15000,
+                    due_date=date(2026, 11, 20),
+                    credit_term_days=30,
+                ),
+                Invoice(
+                    invoice_id="INV-2235",
+                    customer_name="Rajesh Textiles",
+                    amount_due=8000,
+                    due_date=date(2026, 11, 22),
+                    credit_term_days=30,
+                ),
+            ],
+        )
+        self.messenger = RecordingMessenger()
+        self.extractor = extractor or FakeExtractor(payment or ExtractedPayment(amount=15000))
+        self.clock = Clock(T0)
+        self.app = create_app(
+            settings(**setting_overrides),
+            deps=Deps(
+                store=self.store,
+                messenger=self.messenger,
+                extractor=self.extractor,
+                transcriber=FakeTranscriber(transcript),
+                matcher=FakeMatcher(scores if scores is not None else {"INV-2234": 1.0}, confident),
+                clock=self.clock,
+            ),
+        )
+        self.client = TestClient(self.app).__enter__()  # runs the lifespan, which seeds the owner's rules
+
+    def post_twilio(self, form: dict, signature: str | None = None, sid: str | None = None):
+        form = {"MessageSid": sid or f"SM{next(_sids):032d}", "NumMedia": "0", **form}
+        if signature is None:
+            signature = RequestValidator(TOKEN).compute_signature(f"{BASE}/twilio/whatsapp", form)
+        return self.client.post("/twilio/whatsapp", data=form, headers={"X-Twilio-Signature": signature})
+
+    def customer_says(self, body: str, sender: str = CUSTOMER, **extra):
+        return self.post_twilio({"From": f"whatsapp:{sender}", "Body": body, **extra})
+
+    def owner_says(self, body: str = "", payload: str | None = None):
+        form = {"From": f"whatsapp:{OWNER}", "Body": body}
+        if payload:
+            form["ButtonPayload"] = payload
+        return self.post_twilio(form)
+
+    def approval_ids(self) -> list[str]:
+        return [m["approval_id"] for m in self.messenger.sent if m["kind"] == "approval"]
+
+    def texts_to(self, phone: str) -> list[str]:
+        return [m["body"] for m in self.messenger.sent if m["kind"] == "text" and m["to"] == phone]
+
+    def invoice(self, invoice_id: str = "INV-2234") -> Invoice:
+        return self.store.get_invoice(BIZ, invoice_id)
+
+    def logs(self) -> list[dict]:
+        response = self.client.get("/logs.json", headers={"X-Admin-Token": ADMIN})
+        assert response.status_code == 200
+        return response.json()
+
+
+def assert_empty_twiml(response) -> None:
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/xml")
+    assert "<Response/>" in response.text
+
+
+# --- spec section 9 demo cases ---------------------------------------------------------------------------------------
+
+
+def test_case1_hindi_text_goes_to_owner_and_approve_button_closes_invoice_with_hindi_confirmation():
+    world = World(ExtractedPayment(amount=15000, invoice_ref="INV-2234", language=Language.HINDI))
+
+    assert_empty_twiml(world.customer_says("मैंने 15000 भेज दिया बिल 2234"))
+
+    [approval_id] = world.approval_ids()
+    assert world.invoice().status == InvoiceStatus.OPEN  # nothing closes before the owner approves
+    [ack] = world.texts_to(CUSTOMER)
+    assert "धन्यवाद" in ack and "बंद" not in ack
+
+    assert_empty_twiml(world.owner_says("Approve", payload=f"approve:{approval_id}"))
+
+    assert world.invoice().status == InvoiceStatus.PAID
+    ack, confirmation = world.texts_to(CUSTOMER)
+    assert "INV-2234" in confirmation and "बंद" in confirmation
+    assert "payment_applied" in [r["step"] for r in world.logs()]
+
+
+def test_case2_hinglish_voice_note_is_downloaded_transcribed_and_matched():
+    transcript = "maine 15000 bhej diya invoice 2234 ke liye"
+    world = World(
+        ExtractedPayment(amount=15000, invoice_ref="INV-2234", language=Language.HINGLISH), transcript=transcript
+    )
+    media = "https://api.twilio.com/2010-04-01/Accounts/AC1/Messages/MM1/Media/ME1"
+
+    response = world.customer_says("", NumMedia="1", MediaUrl0=media, MediaContentType0="audio/ogg")
+
+    assert_empty_twiml(response)
+    assert world.messenger.downloads == [media]
+    assert world.extractor.calls == [transcript]
+    assert len(world.approval_ids()) == 1
+    [ack] = world.texts_to(CUSTOMER)
+    assert "dhanyavaad" in ack
+    logs = world.logs()
+    assert {r["input_type"] for r in logs} == {"voice"}
+    assert logs[-1]["step"] == "transcribe"  # newest first, so the first step is last
+
+
+def test_case3_bare_upi_reference_is_logged_as_upi_ref_and_routed_to_owner():
+    world = World(ExtractedPayment(amount=15000, upi_ref="412345678901"))
+
+    assert_empty_twiml(world.customer_says("412345678901"))
+
+    assert len(world.approval_ids()) == 1
+    assert {r["input_type"] for r in world.logs()} == {"upi_ref"}
+
+
+def test_text_that_merely_contains_a_reference_is_text():
+    world = World(ExtractedPayment(amount=15000, upi_ref="412345678901"))
+
+    world.customer_says("paid 15000, ref 412345678901, invoice 2234")
+
+    assert {r["input_type"] for r in world.logs()} == {"text"}
+
+
+def test_case4_ambiguous_payer_gets_a_question_and_nothing_is_sent_to_the_owner():
+    world = World(ExtractedPayment(amount=8000, payer_name="Rajesh"), {"INV-2234": 0.55, "INV-2235": 0.52}, False)
+
+    assert_empty_twiml(world.customer_says("Rajesh here, sent 8000"))
+
+    assert world.approval_ids() == []
+    [question] = world.texts_to(CUSTOMER)
+    assert "INV-2234" in question and "INV-2235" in question and "which invoice" in question
+    assert world.invoice().amount_paid == 0 and world.invoice("INV-2235").amount_paid == 0
+
+
+def test_case5_partial_payment_is_held_and_owner_reject_leaves_the_invoice_untouched():
+    world = World(ExtractedPayment(amount=10000, invoice_ref="INV-2234"))
+
+    world.customer_says("sent 10000 for invoice 2234")
+    [approval_id] = world.approval_ids()
+
+    assert_empty_twiml(world.owner_says("Reject", payload=f"reject:{approval_id}"))
+
+    assert world.invoice().amount_paid == 0
+    assert world.invoice().status == InvoiceStatus.OPEN
+    assert len(world.texts_to(CUSTOMER)) == 1  # only the "checking" acknowledgement
+    held = [r for r in world.logs() if r["step"] == "approval_held"]
+    assert [(r["approval_status"], r["approver"]) for r in held] == [("rejected", OWNER)]
+    approvals = world.client.get("/approvals", headers={"X-Admin-Token": ADMIN}).json()
+    assert approvals == []
+
+
+# --- owner replies ---------------------------------------------------------------------------------------------------
+
+
+def test_lone_1_from_owner_approves_the_single_pending_approval():
+    world = World(ExtractedPayment(amount=15000, invoice_ref="INV-2234"))
+    world.customer_says("paid 15000 for INV-2234")
+
+    world.owner_says("1")
+
+    assert world.invoice().status == InvoiceStatus.PAID
+
+
+def test_lone_1_with_two_pending_asks_the_owner_for_the_ref_and_changes_nothing():
+    world = World(ExtractedPayment(amount=10000, invoice_ref="INV-2234"))
+    world.customer_says("paid 10000")
+    world.customer_says("paid 10000 again")
+    first, second = world.approval_ids()
+
+    world.owner_says("1")
+
+    assert world.invoice().amount_paid == 0
+    [question] = world.texts_to(OWNER)
+    assert first in question and second in question
+    pending = world.client.get("/approvals", headers={"X-Admin-Token": ADMIN}).json()
+    assert [a["approval_id"] for a in pending] == [first, second]
+
+
+def test_typed_choice_with_ref_resolves_that_approval():
+    world = World(ExtractedPayment(amount=10000, invoice_ref="INV-2234"))
+    world.customer_says("paid 10000")
+    world.customer_says("paid 10000 again")
+    first, second = world.approval_ids()
+
+    world.owner_says(f"1 {second}")
+
+    assert world.invoice().amount_paid == 10000
+    pending = world.client.get("/approvals", headers={"X-Admin-Token": ADMIN}).json()
+    assert [a["approval_id"] for a in pending] == [first]
+
+
+def test_approve_button_from_a_customer_number_does_not_close_the_invoice():
+    world = World(ExtractedPayment(amount=15000, invoice_ref="INV-2234"))
+    world.customer_says("paid 15000")
+    [approval_id] = world.approval_ids()
+
+    world.post_twilio({"From": f"whatsapp:{CUSTOMER}", "Body": "Approve", "ButtonPayload": f"approve:{approval_id}"})
+
+    assert world.invoice().status == InvoiceStatus.OPEN
+
+
+# --- webhook transport -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("signature", ["", "bm90LWEtc2lnbmF0dXJl"])
+def test_bad_or_missing_signature_is_403_and_nothing_runs(signature):
+    world = World()
+
+    response = world.post_twilio({"From": f"whatsapp:{CUSTOMER}", "Body": "paid 15000"}, signature=signature)
+
+    assert response.status_code == 403
+    assert world.messenger.sent == []
+    assert world.logs() == []
+
+
+def test_signature_is_checked_against_public_base_url_not_the_request_host():
+    world = World()
+    form = {"MessageSid": "SMhost", "NumMedia": "0", "From": f"whatsapp:{CUSTOMER}", "Body": "paid 15000"}
+    host_signature = RequestValidator(TOKEN).compute_signature("http://testserver/twilio/whatsapp", form)
+
+    response = world.client.post("/twilio/whatsapp", data=form, headers={"X-Twilio-Signature": host_signature})
+
+    assert response.status_code == 403
+
+
+def test_duplicate_message_sid_is_processed_once():
+    world = World(ExtractedPayment(amount=15000, invoice_ref="INV-2234"))
+    form = {"From": f"whatsapp:{CUSTOMER}", "Body": "paid 15000"}
+
+    assert_empty_twiml(world.post_twilio(form, sid="SMdup"))
+    assert_empty_twiml(world.post_twilio(form, sid="SMdup"))
+
+    assert len(world.approval_ids()) == 1
+    assert len(world.texts_to(CUSTOMER)) == 1
+
+
+def test_sie_failure_is_logged_and_customer_gets_a_polite_reply_in_their_language():
+    world = World(extractor=BrokenExtractor())
+
+    response = world.customer_says("मैंने 15000 भेज दिया")
+
+    assert_empty_twiml(response)
+    [reply] = world.texts_to(CUSTOMER)
+    assert "जल्द" in reply  # Hindi in, Hindi out: "we will confirm shortly"
+    [error] = [r for r in world.logs() if r["step"] == "error"]
+    assert error["customer_id"] == CUSTOMER
+    assert error["input_language"] == "hi"
+    assert "503" in error["extracted_fields"]["error"]
+    assert error["final_message_sent"] == reply
+
+
+# --- statements ------------------------------------------------------------------------------------------------------
+
+STATEMENT = (
+    "Date,Narration,Chq/Ref No,Credit\n"
+    "25/11/2026,UPI/412345678901/RAJESH TRADERS/rajesh@okaxis,0000412345678901,15000.00\n"
+    "25/11/2026,bad row,,not-a-number\n"
+    "25/11/2026,ATM withdrawal,,\n"
+)
+
+
+def test_statement_upload_routes_credit_rows_to_owner_and_reports_skipped_rows():
+    world = World()
+
+    response = world.client.post(
+        "/statements",
+        files={"file": ("statement.csv", STATEMENT.encode(), "text/csv")},
+        headers={"X-Admin-Token": ADMIN},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [p["upi_ref"] for p in body["payments"]] == ["412345678901"]
+    assert [s["row"] for s in body["skipped"]] == [3]
+    assert [a["approval_id"] for a in body["approvals"]] == world.approval_ids()
+    assert body["approvals"][0]["decision"]["action"] == "mark_paid"
+    assert world.texts_to(CUSTOMER) == []  # statement rows never message a customer
+
+
+def test_statement_with_unknown_headers_is_400():
+    world = World()
+
+    response = world.client.post(
+        "/statements",
+        files={"file": ("s.csv", b"foo,bar\n1,2\n", "text/csv")},
+        headers={"X-Admin-Token": ADMIN},
+    )
+
+    assert response.status_code == 400
+
+
+# --- admin endpoints -------------------------------------------------------------------------------------------------
+
+ADMIN_ROUTES = [
+    ("get", "/logs"),
+    ("get", "/logs.json"),
+    ("get", "/approvals"),
+    ("post", "/statements"),
+    ("get", "/onboarding"),
+]
+
+
+@pytest.mark.parametrize(("method", "path"), ADMIN_ROUTES)
+def test_admin_routes_refuse_missing_or_wrong_token(method, path):
+    world = World()
+
+    assert getattr(world.client, method)(path).status_code == 401
+    assert getattr(world.client, method)(path, headers={"X-Admin-Token": "nope"}).status_code == 401
+
+
+@pytest.mark.parametrize(("method", "path"), ADMIN_ROUTES)
+def test_admin_routes_are_closed_when_no_admin_token_is_configured(method, path):
+    world = World(admin_token="")
+
+    assert getattr(world.client, method)(path, headers={"X-Admin-Token": ""}).status_code == 503
+
+
+@pytest.mark.parametrize("path", ["/logs", "/logs.json", "/approvals", "/onboarding"])
+def test_admin_token_works_as_header_or_query(path):
+    world = World()
+
+    assert world.client.get(path, headers={"X-Admin-Token": ADMIN}).status_code == 200
+    assert world.client.get(f"{path}?token={ADMIN}").status_code == 200
+
+
+def test_twilio_webhook_needs_no_admin_token():
+    world = World()
+
+    assert_empty_twiml(world.customer_says("paid 15000"))
+
+
+# --- dashboard -------------------------------------------------------------------------------------------------------
+
+SPEC_FIELDS = {
+    "timestamp",
+    "business_id",
+    "customer_id",
+    "input_type",
+    "input_language",
+    "extracted_fields",
+    "match_candidate",
+    "match_confidence",
+    "rule_applied",
+    "decision",
+    "approval_status",
+    "approver",
+    "final_message_sent",
+}
+
+
+def test_logs_json_has_every_spec_field_newest_first():
+    world = World(ExtractedPayment(amount=15000, invoice_ref="INV-2234", language=Language.HINDI))
+    world.customer_says("मैंने 15000 भेज दिया बिल 2234")
+
+    logs = world.logs()
+
+    assert [r["step"] for r in logs] == ["customer_reply", "approval_requested", "decide", "match", "extract"]
+    assert all(r.keys() >= SPEC_FIELDS for r in logs)
+    decide = logs[2]
+    assert decide["customer_id"] == CUSTOMER
+    assert decide["input_language"] == "hi"
+    assert decide["match_candidate"] == "INV-2234"
+    assert decide["match_confidence"] == 1.0
+    assert decide["rule_applied"] == "exact_match_close"
+    assert decide["decision"] == "mark_paid"
+    assert decide["approval_status"] == "pending"
+    assert decide["extracted_fields"]["amount"] == 15000
+    assert logs[0]["final_message_sent"] == world.texts_to(CUSTOMER)[0]
+
+
+def test_logs_html_table_shows_every_field_and_escapes_values():
+    world = World(ExtractedPayment(amount=15000))
+    world.customer_says("<script>alert(1)</script>")
+
+    page = world.client.get("/logs", headers={"X-Admin-Token": ADMIN})
+
+    assert page.status_code == 200
+    assert page.headers["content-type"].startswith("text/html")
+    assert "<script>alert(1)</script>" not in page.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page.text
+    for field in SPEC_FIELDS:
+        assert f"<th>{field}</th>" in page.text
+    assert page.text.index("customer_reply") < page.text.index(">extract<")
+
+
+def test_approvals_lists_pending_and_expires_timed_out_ones():
+    world = World(ExtractedPayment(amount=10000, invoice_ref="INV-2234"))
+    world.customer_says("paid 10000")
+    [approval_id] = world.approval_ids()
+
+    [pending] = world.client.get("/approvals", headers={"X-Admin-Token": ADMIN}).json()
+    assert pending["approval_id"] == approval_id
+    assert pending["decision"]["action"] == "mark_partial"
+
+    world.clock.now = T0 + timedelta(minutes=61)
+
+    assert world.client.get("/approvals", headers={"X-Admin-Token": ADMIN}).json() == []
+    held = [r for r in world.logs() if r["step"] == "approval_held"]
+    assert [r["approval_status"] for r in held] == ["timed_out"]
+
+
+@pytest.mark.parametrize("path", ["/logs", "/logs.json", "/approvals"])
+def test_dashboard_works_before_any_rules_exist(path):
+    world = World(owner_phone="")  # nothing seeded, onboarding not done yet
+
+    response = world.client.get(path, headers={"X-Admin-Token": ADMIN})
+
+    assert response.status_code == 200
