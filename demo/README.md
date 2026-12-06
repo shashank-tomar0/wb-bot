@@ -1,7 +1,7 @@
 # Demo
 
-`demo/run_demo.py` runs the five cases from spec section 9, plus one owner Approve and one owner Reject, through the
-real app. It builds the FastAPI app with `create_app`, posts signed Twilio webhook requests to `/twilio/whatsapp` with
+`demo/run_demo.py` runs the five cases from spec section 9, plus one owner Approve, one owner Reject and a bank vs
+customer amount conflict (case 6), through the real app. It builds the FastAPI app with `create_app`, posts signed Twilio webhook requests to `/twilio/whatsapp` with
 FastAPI's `TestClient`, and uses the real `SqliteStore` (a temp file), `RuleEngine`, `Replies` and the SIE adapters in
 `app/sie/`. WhatsApp is not contacted. A demo messenger prints every outgoing message instead.
 
@@ -10,7 +10,7 @@ FastAPI's `TestClient`, and uses the real `SqliteStore` (a temp file), `RuleEngi
 | File | What it is |
 |---|---|
 | `data/invoices.csv` | 8 open invoices for small distributor customers, including Sharma Traders and Sharma Trading Co for the ambiguous case |
-| `data/statement.csv` | HDFC-style statement export. The 22/11 credit `UPI/412345678901/MEERA GEN STR` is the bank row for case 3 |
+| `data/statement.csv` | HDFC-style statement export. The 22/11 credit `UPI/412345678901/MEERA GEN STR` is the bank row for case 3, the 23/11 credit `UPI/409876543210/PATEL PROV` (₹4,000) the one for case 6 |
 | `data/rules.json` | The business rules posted to `/onboarding/rules` |
 | `scripted_sie.json` | Offline mode only: hand-written stand-ins for SIE responses. No model produced these |
 | `run_demo.py` | The runner. The expected outcome for each case is in its `CASES` list |
@@ -48,17 +48,32 @@ echo 'SIE_API_KEY=...' >> .env    # from console.superlinked.com
 uv run python demo/run_demo.py --live
 ```
 
-The same five cases go to SIE Serverless with the models named in `app/config.py`. Case 2 sends
+The statement upload and the same six cases go to SIE Serverless with the models named in `app/config.py`. Case 2 sends
 `tests/fixtures/hinglish_payment.ogg` to the speech-to-text model, so its transcript, and with it the extracted amount
 and match, depends on what the model hears. WhatsApp messages are still printed, not sent. Real models can score
 differently from the script, so a live run can exit 1 with `DIFF` lines that show what changed.
 
-## Why the statement is not uploaded through /statements
+## Statement upload and one bank credit, one approval
 
-The runner parses `data/statement.csv` with `app.statement.parse_statement` and stores the credits with
-`Store.save_statement_credits`. On this build `POST /statements` also opens an owner approval for every credit row
-it can match, and case 3's customer message would then open a second approval for the same bank credit. The pipeline
-does not yet stop that (see "Known weak points" in the top-level README). To try the endpoint yourself:
+Setup posts `data/statement.csv` to `POST /statements` with the admin token, as an owner would. The endpoint parses
+the CSV with `app.statement.parse_statement_report` (no SIE), then `Pipeline.handle_statement` stores the credits and
+runs each credit row through `SieMatcher` and the rules. In the demo both credit rows match an invoice, so the owner
+gets two approval prompts before case 1. `log.json` lists them under `statement_upload`. Offline, the scripted SIE
+scores for these rows are under `"statement"` in `scripted_sie.json`, keyed by UPI ref.
+
+Two cases then send a customer message for a bank credit that already has a pending approval (`app/pipeline.py`):
+
+- Case 3 sends only the UPI ref. `Pipeline._request_approval` finds the pending statement-row approval for the ref
+  (`_pending_for_ref`), and since the message brings no new amount it logs `duplicate_payment_ref` and opens nothing.
+  The runner approves the statement-row approval. On Approve, `Pipeline._within_bank_credit` checks the amount
+  against the bank credit and `Pipeline._claim` binds the credit with `Store.claim_payment_ref`, so a later approval
+  for the same ref could not apply it again. The case prints, and records in `log.json`, one approval and one payment
+  for ref `412345678901` over the whole run.
+- Case 6 says ₹3,500 while the bank row shows ₹4,000. `Pipeline._supersede` rejects the statement-row approval as
+  `system`, opens a `statement_amount_conflict` approval whose prompt shows both amounts, and tells the owner which
+  approval replaced which. The runner leaves it pending, so the invoice stays open.
+
+The same upload from a shell:
 
 ```sh
 curl -H "X-Admin-Token: $ADMIN_TOKEN" -F file=@demo/data/statement.csv "$PUBLIC_BASE_URL/statements"
@@ -91,7 +106,7 @@ curl -H "X-Admin-Token: $ADMIN_TOKEN" -F file=@demo/data/statement.csv "$PUBLIC_
    quick tunnel gets a new URL each time it starts.
 5. In the sandbox settings set "When a message comes in" to `<PUBLIC_BASE_URL>/twilio/whatsapp`, method POST.
 6. Open `<PUBLIC_BASE_URL>/onboarding?token=<ADMIN_TOKEN>`, save the rules and upload `demo/data/invoices.csv`.
-   Optionally upload the statement with the `curl` command above.
+   Optionally upload the statement with the `curl` command above. Its matched rows open owner approvals right away.
 7. Send the case messages from a customer phone, for example `नमस्ते, मैंने 15000 रुपये भेज दिए हैं, बिल 2234 का` or
    `UPI ref 412345678901`, or record a voice note. Approve or reject from the owner phone. The audit log is at
    `<PUBLIC_BASE_URL>/logs?token=<ADMIN_TOKEN>` and as JSON at `/logs.json`.

@@ -1,4 +1,4 @@
-"""Run the five spec section 9 cases, plus an owner Approve and an owner Reject, through the real app.
+"""Run the five spec section 9 cases, an owner Approve and Reject, and a bank vs customer amount conflict.
 
     uv run python demo/run_demo.py --offline   # scripted SIE responses, no keys needed
     uv run python demo/run_demo.py --live      # real SIE (needs SIE_API_KEY in .env or the environment)
@@ -9,7 +9,8 @@ Both modes use the real FastAPI app (create_app + TestClient, signed Twilio webh
 temp file, RuleEngine, Replies and the real SIE adapters in app/sie/. The only difference is the SIE client under those
 adapters: --offline plugs in ScriptedSie, which answers from demo/scripted_sie.json; --live uses the SIE SDK client.
 WhatsApp is never contacted: DemoMessenger prints outgoing messages and serves the voice note from
-tests/fixtures/hinglish_payment.ogg.
+tests/fixtures/hinglish_payment.ogg. Setup goes through the owner endpoints: /onboarding for rules and invoices, then
+POST /statements for the bank CSV, which opens owner approvals for the matched credit rows before case 1.
 
 Writes demo/out/log.json (every LogRecord) and demo/out/summary.md. Exits 1 if any case's outcome differs from
 the `expected` outcome table in CASES below.
@@ -21,7 +22,7 @@ import argparse
 import json
 import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -38,7 +39,6 @@ from app.main import Deps, create_app  # noqa: E402
 from app.sie.extractor import SieExtractor  # noqa: E402
 from app.sie.matcher import SieMatcher  # noqa: E402
 from app.sie.transcriber import SieTranscriber  # noqa: E402
-from app.statement import parse_statement  # noqa: E402
 from app.store import SqliteStore  # noqa: E402
 
 DEMO = Path(__file__).resolve().parent
@@ -67,7 +67,7 @@ class Case:
     form: dict[str, str]
     owner_action: str | None  # "approve", "reject" or None (no approval expected)
     expected: dict
-    checks: dict = field(default_factory=dict)
+    payment_ref: str | None = None  # bank credit whose approvals and payments the case counts over the whole run
 
 
 CASES = [
@@ -121,7 +121,10 @@ CASES = [
             "invoices_after": {"INV-2250": "paid"},
             "reply_language": "en",
             "statement_row_used": True,
+            "approvals_for_ref": 1,
+            "payments_for_ref": 1,
         },
+        payment_ref="412345678901",
     ),
     Case(
         id="4",
@@ -153,6 +156,26 @@ CASES = [
             "invoices_after": {"INV-2262": "open"},
             "reply_language": "en",
         },
+    ),
+    Case(
+        id="6",
+        title="Bank vs customer amount conflict: customer says 3,500, the bank row shows 4,000",
+        input_format="text",
+        sender="+919866666666",
+        form={"Body": "Patel Provisions here, paid 3500 for INV-2270, UPI ref 409876543210"},
+        owner_action=None,
+        expected={
+            "invoice": "INV-2270",
+            "rule": "statement_amount_conflict",
+            "approval": "pending",
+            "invoices_after": {"INV-2270": "open"},
+            "reply_language": "en",
+            "owner_prompt_amounts": ["₹3,500", "₹4,000"],
+            "superseded_statement_approval": True,
+            "pending_for_ref": 1,
+            "payments_for_ref": 0,
+        },
+        payment_ref="409876543210",
     ),
 ]
 
@@ -239,18 +262,27 @@ class ScriptedSie:
             entities.append({**span, "start": start, "end": start + len(span["text"])})
         return {"entities": entities}
 
-    def _scores(self) -> dict[str, float]:
-        return self._case()["score"]
+    def _scores(self, query: dict) -> dict[str, float]:
+        case = self._case()
+        if "score_by_ref" not in case:
+            return case["score"]
+        # Statement upload: one SIE query per credit row, told apart by the UPI ref in the query text.
+        ref = next((r for r in case["score_by_ref"] if r in query["text"]), None)
+        if ref is None:
+            raise ValueError(f"no scripted scores for statement query {query['text']!r}; fix demo/scripted_sie.json")
+        return case["score_by_ref"][ref]
 
     def encode(self, model, items, is_query=False, **kwargs):
         if isinstance(items, dict):
             default = self.script["default_score"]
-            return {"dense": np.array([self._scores().get(i, default) for i in self.ids])}
+            scores = self._scores(items)
+            return {"dense": np.array([scores.get(i, default) for i in self.ids])}
         return [{"dense": np.eye(len(self.ids))[self.ids.index(item["id"])]} for item in items]
 
     def score(self, model, query, items, **kwargs):
         default = self.script["default_score"]
-        return {"scores": [{"item_id": i["id"], "score": self._scores().get(i["id"], default)} for i in items]}
+        scores = self._scores(query)
+        return {"scores": [{"item_id": i["id"], "score": scores.get(i["id"], default)} for i in items]}
 
 
 def demo_settings(live: bool, database_path: str) -> Settings:
@@ -278,6 +310,7 @@ class Demo:
         self.messenger = DemoMessenger(self.say, OWNER)
         self.now = START
         self.sids = 0
+        self.statement_upload: dict = {}
         invoice_ids = [line.split(",", 1)[0] for line in (DATA / "invoices.csv").read_text().splitlines()[1:] if line]
         if live:
             from app.sie.client import make_client
@@ -322,16 +355,36 @@ class Demo:
         invoices = (DATA / "invoices.csv").read_bytes()
         files = {"file": ("invoices.csv", invoices, "text/csv")}
         client.post("/onboarding/invoices", files=files, headers=headers).raise_for_status()
-        # Not POST /statements: on this build that endpoint also opens an owner approval for every matched credit
-        # row, and case 3's customer message would then open a second approval for the same bank credit (WB-20).
-        credits = parse_statement((DATA / "statement.csv").read_bytes())
-        self.store.save_statement_credits(BIZ, credits)
         self.say(f"Mode: {self.label}")
         self.say("Setup: rules from demo/data/rules.json and invoices from demo/data/invoices.csv via /onboarding.")
+        if self.scripted:
+            self.scripted.case = "statement"
+        self.sie.calls = []
+        sent_before = len(self.messenger.sent)
+        self.say("Setup: owner uploads demo/data/statement.csv to POST /statements (admin token).")
+        statement = {"file": ("statement.csv", (DATA / "statement.csv").read_bytes(), "text/csv")}
+        response = client.post("/statements", files=statement, headers=headers)
+        response.raise_for_status()
+        body = response.json()
         self.say(
-            f"Setup: {len(credits)} credit rows from demo/data/statement.csv parsed with app.statement and stored "
-            "with Store.save_statement_credits (not POST /statements, see README)."
+            f"Setup: {len(body['payments'])} credit rows stored, {len(body['skipped'])} rows skipped, "
+            f"{len(body['approvals'])} owner approvals opened from statement rows."
         )
+        self.say(f"  SIE calls: {', '.join(self.sie.calls) or 'none'}")
+        self.statement_upload = {
+            "credit_rows": len(body["payments"]),
+            "skipped_rows": len(body["skipped"]),
+            "approvals": [
+                {
+                    "approval_id": a["approval_id"],
+                    "payment_ref": a["payment_ref"],
+                    "invoice": a["decision"]["invoice_id"],
+                }
+                for a in body["approvals"]
+            ],
+            "sie_calls": list(self.sie.calls),
+            "owner_messages": len(self.messenger.sent) - sent_before,
+        }
 
     def run_case(self, client: TestClient, case: Case) -> dict:
         if self.scripted:
@@ -350,19 +403,33 @@ class Demo:
         approval_id = next(
             (m["approval_id"] for m in self.messenger.sent[sent_before:] if m["kind"] == "approval"), None
         )
+        if approval_id is None:
+            # The bank credit already has a pending approval from the statement upload; the message joins it.
+            duplicate = next((r for r in self.store.logs(BIZ)[logs_before:] if r.step == "duplicate_payment_ref"), None)
+            if duplicate:
+                approval_id = duplicate.extracted_fields["existing_approval_id"]
+                self.say(f"  (no new approval: UPI ref already has pending statement-row approval {approval_id})")
         if case.owner_action and approval_id:
             button = {"approve": "Approve", "reject": "Reject"}[case.owner_action]
             self.say(f"  IN from owner {OWNER}: taps {button} on {approval_id}")
             owner_sent = len(self.messenger.sent)
             self.post_twilio(client, OWNER, {"Body": button, "ButtonPayload": f"{case.owner_action}:{approval_id}"})
             if len(self.messenger.sent) == owner_sent:
-                self.say("  (no outgoing message: the approval is held and the invoice is unchanged)")
+                resolved = self.store.get_approval(approval_id)
+                if resolved and resolved.customer_phone is None and resolved.status.value == "approved":
+                    self.say("  (no outgoing message: a statement-row approval has no customer phone to confirm to)")
+                else:
+                    self.say("  (no outgoing message: the approval is held and the invoice is unchanged)")
 
         records = self.store.logs(BIZ)[logs_before:]
         sent = self.messenger.sent[sent_before:]
         self.say(f"  LOG steps: {', '.join(r.step for r in records)}")
         self.say(f"  SIE calls: {', '.join(self.sie.calls) or 'none'}")
         actual = self.outcome(case, records, sent, approval_id)
+        counts = {k: actual[k] for k in ("approvals_for_ref", "pending_for_ref", "payments_for_ref") if k in actual}
+        if counts:
+            shown = ", ".join(f"{k.replace('_for_ref', '')} {v}" for k, v in counts.items())
+            self.say(f"  UPI ref {case.payment_ref} over the whole run: {shown}")
         diffs = {k: {"expected": v, "actual": actual.get(k)} for k, v in case.expected.items() if actual.get(k) != v}
         for key, diff in diffs.items():
             self.say(f"  DIFF {key}: expected {diff['expected']!r}, got {diff['actual']!r}")
@@ -400,6 +467,21 @@ class Demo:
         if "statement_row_used" in case.expected:
             extract = next((r for r in records if r.step == "extract"), None)
             actual["statement_row_used"] = bool(extract and extract.extracted_fields.get("statement_credit"))
+        if case.payment_ref:
+            run_logs = self.store.logs(BIZ)
+            for_ref = [r for r in run_logs if r.extracted_fields.get("upi_ref") == case.payment_ref]
+            if "approvals_for_ref" in case.expected:
+                actual["approvals_for_ref"] = sum(r.step == "approval_requested" for r in for_ref)
+            if "payments_for_ref" in case.expected:
+                actual["payments_for_ref"] = sum(r.step == "payment_applied" for r in for_ref)
+            if "pending_for_ref" in case.expected:
+                pending = self.store.pending_approvals(BIZ)
+                actual["pending_for_ref"] = sum(a.payment_ref == case.payment_ref for a in pending)
+        if "superseded_statement_approval" in case.expected:
+            actual["superseded_statement_approval"] = any(r.step == "approval_superseded" for r in records)
+        if "owner_prompt_amounts" in case.expected:
+            prompt = next((m["body"] for m in sent if m["kind"] == "approval"), "")
+            actual["owner_prompt_amounts"] = [a for a in case.expected["owner_prompt_amounts"] if a in prompt]
         if "asks_about" in case.expected:
             last = to_customer[-1] if to_customer else ""
             actual["asks_about"] = [i for i in case.expected["asks_about"] if i in last]
@@ -424,6 +506,7 @@ class Demo:
             "mode": self.label,
             "note": None if self.live else "SIE responses were scripted (demo/scripted_sie.json); no model ran.",
             "generated_at": datetime.now(IST).isoformat(timespec="seconds"),
+            "statement_upload": self.statement_upload,
             "cases": rows,
             "records": records,
         }

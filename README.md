@@ -2,7 +2,7 @@
 
 - **Workflow:** Accounts/collections person at a small distributor or manufacturer who matches payments to invoices by eye across WhatsApp and bank statements and decides who to chase.
 - **Input:** WhatsApp text, UPI reference strings, voice notes (Hindi/English/Hinglish), bank/UPI CSV statement upload.
-- **Action:** Matches payment to invoice, applies credit-term rules, proposes mark-paid/partial/escalate, executes only after the owner taps Approve.
+- **Action:** Matches payment to invoice, applies credit-term rules, proposes mark paid / mark partial / ask the customer / flag a mismatch, executes only after the owner taps Approve. Reminder tone comes from the overdue thresholds, but reminders are not sent proactively.
 - **Proof:** Structured JSON log of every match, decision and approval. The demo shows a messy reference matched, one case where the agent asks, and one it holds back.
 
 A customer tells the business on WhatsApp that they paid. The bot pulls the amount, invoice number, UPI reference and
@@ -29,7 +29,8 @@ Customer WhatsApp ──Twilio webhook──> app/api/webhook.py ──> app/pip
    customer reply        ──> customer's WhatsApp
 
 Owner, browser:  /onboarding (rules form, invoice CSV)   app/api/onboarding.py
-                 /statements (bank CSV upload)           app/api/dashboard.py + app/statement.py (no SIE)
+                 /statements (bank CSV upload)           app/api/dashboard.py, app/statement.py parses the CSV
+                                                         (no SIE), then each credit row goes through SieMatcher
                  /logs, /logs.json, /approvals           app/api/dashboard.py
 Every step ──> LogRecord (spec 5.8 fields + step) ──> audit_log table
 ```
@@ -103,10 +104,22 @@ Twilio sandbox and tunnel steps are in `demo/README.md`. Tests: `uv run pytest -
 - While an approval is pending the customer only gets "we are checking, will confirm shortly". The paid or partial
   confirmation goes out after Approve.
 - A low-confidence or ambiguous match creates no approval at all. The customer is asked which invoice.
+- One bank credit gets at most one pending approval (`app/pipeline.py`). `Pipeline._request_approval` looks up a
+  pending approval with the same UPI ref (`_pending_for_ref`). If the new input adds nothing, it logs
+  `duplicate_payment_ref` and leaves the existing approval alone. If it brings a different amount or the bank amount,
+  `Pipeline._supersede` rejects the old approval as `system`, opens one with the merged evidence and tells the owner
+  which approval replaced which.
+- When the customer's amount and the bank row differ, `RuleEngine.decide` returns `statement_amount_conflict` (flag
+  mismatch, for the bank amount) and the owner prompt shows both amounts.
+- On Approve, `Pipeline._within_bank_credit` refuses to apply more than the bank credit for that UPI ref, and
+  `Pipeline._claim` binds the credit to the approval with `Store.claim_payment_ref` only after `resolve_approval`
+  succeeded. A credit already applied through another approval is refused and logged as
+  `payment_ref_already_applied`, so one bank credit moves money once.
 
 ## Demo
 
-`demo/run_demo.py` drives the five spec section 9 cases and the owner Approve and Reject paths through the real app.
+`demo/run_demo.py` uploads the bank statement through `POST /statements`, then drives the five spec section 9 cases,
+the owner Approve and Reject paths and a bank vs customer amount conflict (case 6) through the real app.
 See `demo/README.md` for both modes and the WhatsApp sandbox setup.
 
 ```sh
@@ -116,18 +129,24 @@ uv run python demo/run_demo.py --live      # real SIE, needs SIE_API_KEY
 
 Offline run (SIE responses scripted in `demo/scripted_sie.json`, no model ran):
 
-| Case | Input   | Lang     | Matched  | Conf | Rule                 | Owner   | Approval | Invoice after                | Reply    | SIE calls                                    |
-|------|---------|----------|----------|------|----------------------|---------|----------|------------------------------|----------|----------------------------------------------|
-| 1    | text    | hi       | INV-2234 | 1.00 | exact_match_close    | approve | approved | INV-2234 paid                | hi       | extract(text)                                |
-| 2    | voice   | hinglish | INV-2241 | 0.91 | exact_match_close    | approve | approved | INV-2241 paid                | hinglish | extract(audio) extract(text) encode x2 score |
-| 3    | upi_ref | en       | INV-2250 | 0.88 | exact_match_close    | approve | approved | INV-2250 paid                | en       | extract(text) encode x2 score                |
-| 4    | text    | hinglish | (asks)   | 0.71 | low_confidence_ask   |         | none     | INV-2255 open, INV-2256 open | hinglish | extract(text) encode x2 score                |
-| 5    | text    | en       | INV-2262 | 1.00 | partial_payment_hold | reject  | rejected | INV-2262 open                | en       | extract(text)                                |
+| Case | Input   | Lang     | Matched  | Conf | Rule                      | Owner   | Approval | Invoice after                | Reply    | SIE calls                                    | Result |
+|------|---------|----------|----------|------|---------------------------|---------|----------|------------------------------|----------|----------------------------------------------|--------|
+| 1    | text    | hi       | INV-2234 | 1.00 | exact_match_close         | approve | approved | INV-2234 paid                | hi       | extract(text)                                | OK     |
+| 2    | voice   | hinglish | INV-2241 | 0.91 | exact_match_close         | approve | approved | INV-2241 paid                | hinglish | extract(audio) extract(text) encode x2 score | OK     |
+| 3    | upi_ref | en       | INV-2250 | 0.88 | exact_match_close         | approve | approved | INV-2250 paid                | en       | extract(text) encode x2 score                | OK     |
+| 4    | text    | hinglish | (asks)   | 0.71 | low_confidence_ask        |         | none     | INV-2255 open, INV-2256 open | hinglish | extract(text) encode x2 score                | OK     |
+| 5    | text    | en       | INV-2262 | 1.00 | partial_payment_hold      | reject  | rejected | INV-2262 open                | en       | extract(text)                                | OK     |
+| 6    | text    | en       | INV-2270 | 1.00 | statement_amount_conflict |         | pending  | INV-2270 open                | en       | extract(text)                                | OK     |
 
 Case 3 is the messy reference: the customer sends only `UPI ref 412345678901`, the amount and payer `MEERA GEN STR`
-come from the bank statement row, and the match is to "Meera General Stores". Case 4 asks: "Sharma ji" fits Sharma
-Traders and Sharma Trading Co, both for ₹20,000. Case 5 holds back: a ₹5,000 part payment on an ₹18,000 invoice goes
-to the owner, who rejects it, and the invoice stays open.
+come from the bank statement row, and the match is to "Meera General Stores". The statement upload already opened an
+approval for that credit, so the customer's message logs `duplicate_payment_ref` instead of opening a second one. The
+owner approves the statement-row approval, and the run counts one approval and one payment for the ref (printed per
+case and in `demo/out/log.json`). Case 4 asks: "Sharma ji" fits Sharma Traders and Sharma Trading Co, both for
+₹20,000. Case 5 holds back: a ₹5,000 part payment on an ₹18,000 invoice goes
+to the owner, who rejects it, and the invoice stays open. Case 6 is the amount conflict: Patel Provisions says ₹3,500
+but the bank row for its UPI ref shows ₹4,000. The statement-row approval is superseded by a `statement_amount_conflict`
+approval whose prompt shows both amounts, and it stays pending.
 
 ## Closest existing products
 
@@ -148,6 +167,8 @@ owner approves on WhatsApp. Each step is in a JSON audit log.
 - No OCR. A UPI screenshot is not read; only its caption text, if any, goes through the pipeline.
 - No conversational rule builder. Rules are set once on the `/onboarding` form and stored as JSON.
 - Hindi and English (plus Hinglish, Hindi in Latin script) only.
+- No proactive reminders. `RuleEngine.decide` picks a reminder tone from `escalation_thresholds_days` and the owner
+  prompt shows it, but nothing sends reminders to customers.
 - No payment gateway webhook (Razorpay, Cashfree). The extension point is a webhook that turns a gateway event into
   an `ExtractedPayment` and calls `Pipeline.handle_statement`, the same path a statement row takes.
 
@@ -158,11 +179,11 @@ owner approves on WhatsApp. Each step is in a JSON audit log.
   framework, or Razorpay or Cashfree payment webhooks.
 - Rules come from a structured form, not free text. This is deliberate: misreading a rule here would change who gets
   paid.
-- One bank credit can open two approvals: one from the statement upload and one from the customer's message with the
-  same UPI reference. If the owner approves both, the amount is applied twice. `Store.claim_payment_ref` exists for
-  this but the pipeline does not call it yet.
 - The "which invoice?" reply lists every shortlisted invoice id (up to 5), which can include other customers'
   invoices.
+- When a customer's message joins a pending statement-row approval (`duplicate_payment_ref`, demo case 3), the
+  approval has no customer phone, so after Approve the customer gets only the earlier "we are checking" reply and no
+  paid confirmation.
 - Matching ignores the sender's phone number, even when an invoice has the customer's phone on file.
 - Approval timeouts are checked when the owner replies and when `/logs` or `/approvals` is loaded, not on a timer.
 - The offline demo shows the app's behaviour given scripted SIE answers. How the real models score these cases is
