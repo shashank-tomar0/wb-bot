@@ -2,6 +2,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -62,3 +63,36 @@ def test_startup_seeds_owner_rules_once_and_keeps_existing_rules():
         pass
     assert store.get_rules("biz_9").owner_phone == "+919811111111"
     assert store.get_rules("biz_9").approval_timeout_minutes == 5
+
+
+def test_startup_seeds_a_normalised_owner_phone():
+    store = SqliteStore(":memory:")
+    settings = Settings(_env_file=None, business_id="biz_9", owner_phone="+91 98000-00000")
+
+    with TestClient(create_app(settings, deps=Deps(store=store, messenger=FakeMessenger()))):
+        pass
+
+    assert store.get_rules("biz_9").owner_phone == "+919800000000"
+
+
+def test_invalid_owner_phone_fails_at_startup_naming_the_setting():
+    settings = Settings(_env_file=None, owner_phone="garbage")
+
+    with pytest.raises(ValueError, match="OWNER_PHONE"):
+        create_app(settings, deps=Deps(store=SqliteStore(":memory:"), messenger=FakeMessenger()))
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
+def test_api_docs_are_off_by_default(path):
+    app = create_app(Settings(_env_file=None), deps=Deps(store=SqliteStore(":memory:"), messenger=FakeMessenger()))
+
+    assert TestClient(app).get(path).status_code == 404
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
+def test_api_docs_can_be_turned_on(path):
+    app = create_app(
+        Settings(_env_file=None), deps=Deps(store=SqliteStore(":memory:"), messenger=FakeMessenger()), docs=True
+    )
+
+    assert TestClient(app).get(path).status_code == 200

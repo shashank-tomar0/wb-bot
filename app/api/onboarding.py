@@ -7,7 +7,6 @@ fields: BusinessRules hardcodes them to True, and the form only states that.
 from __future__ import annotations
 
 import csv
-import hmac
 import io
 import math
 import re
@@ -15,19 +14,19 @@ from datetime import date, datetime
 from html import escape
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, Request, UploadFile
 from fastapi.responses import HTMLResponse
 
+from app.api.auth import admin_guard
 from app.config import get_settings
 from app.domain import BusinessRules, Invoice, InvoiceStatus
+from app.phones import normalise_phone
 from app.ports import Store
 
 REQUIRED_COLUMNS = ["invoice_id", "customer_name", "amount_due", "due_date", "credit_term_days"]
 OPTIONAL_COLUMNS = ["customer_phone"]
 
-_PHONE = re.compile(r"\+[1-9][0-9]{7,14}")
 _DIGITS = re.compile(r"[0-9]+")
-_PHONE_SEPARATORS = re.compile(r"[\s\-()]")
 # Plain digits, Indian grouping (1,50,000 / 12,34,567) or western grouping (150,000), optional paise.
 _AMOUNT = re.compile(r"([0-9]+|[0-9]{1,2}(,[0-9]{2})*,[0-9]{3}|[0-9]{1,3}(,[0-9]{3})+)(\.[0-9]{1,2})?")
 _DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y")
@@ -45,15 +44,7 @@ def onboarding_router(store: Store, *, admin_token: str, business_id: str | None
     `business_id` defaults to Settings.business_id (single business per deployment).
     """
     biz = business_id or get_settings().business_id
-
-    def require_admin(request: Request) -> None:
-        if not admin_token:
-            raise HTTPException(status_code=503, detail="admin token is not configured")
-        sent = request.headers.get("x-admin-token") or request.query_params.get("token") or ""
-        if not hmac.compare_digest(sent.encode(), admin_token.encode()):
-            raise HTTPException(status_code=401, detail="invalid admin token")
-
-    router = APIRouter(dependencies=[Depends(require_admin)])
+    router = APIRouter(dependencies=[Depends(admin_guard(admin_token))])
 
     def page(values: dict[str, str], **kwargs) -> str:
         # Browsers cannot set headers on a form POST, so the token rides in each form's action URL.
@@ -117,10 +108,10 @@ def _parse_rules(business_id: str, form: dict[str, str]) -> tuple[BusinessRules 
 
 
 def _phone(raw: str) -> str:
-    phone = _PHONE_SEPARATORS.sub("", raw)
-    if not _PHONE.fullmatch(phone):
-        raise _Invalid("must be an international number like +919876543210")
-    return phone
+    try:
+        return normalise_phone(raw)
+    except ValueError:
+        raise _Invalid("must be an international number like +919876543210") from None
 
 
 def _thresholds(raw: str) -> list[int]:

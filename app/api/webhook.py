@@ -1,24 +1,25 @@
-"""Twilio WhatsApp webhook: signature check, MessageSid dedupe, then owner reply or customer message.
+"""Twilio WhatsApp webhook: signature check, MessageSid dedupe (Store.mark_inbound_seen), then owner reply or customer
+message.
 
 The HTTP response is an empty TwiML document sent before any SIE work runs (a background task does that), so Twilio
 never times out and never sees a 500 to retry. Failures are written to the audit log as step "error" and the
-customer gets the "we are checking, will confirm shortly" text in their language.
+customer gets the "we are checking, will confirm shortly" text in their language. A confirmation that cannot reach the
+customer after the owner approved is logged as step "customer_notify_failed".
 """
 
 from __future__ import annotations
 
 import logging
 import re
-import threading
-from collections import OrderedDict
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 from twilio.request_validator import RequestValidator
 
 from app.channels.twilio_messenger import TEXT_CHOICES, parse_owner_reply
 from app.config import Settings
-from app.domain import ApprovalStatus, InboundMessage, InputType, Language, LogRecord
+from app.domain import ApprovalRecord, ApprovalStatus, InboundMessage, InputType, Language, LogRecord
 from app.language import detect_language
+from app.phones import normalise_phone
 from app.pipeline import Pipeline
 
 logger = logging.getLogger(__name__)
@@ -33,29 +34,8 @@ CHOICE_STATUS = {
 UPI_REF_ONLY = re.compile(
     r"(?:(?:upi\s*)?(?:ref(?:erence)?|utr|rrn)(?:\s*no\.?)?\s*[:#.-]?\s*)?(?:\d{12}|\d{4} \d{4} \d{4})", re.I
 )
-
-
-def bare_phone(number: str | None) -> str:
-    """'whatsapp:+9198...' -> '+9198...'. Store and rules keep bare E.164; TwilioMessenger adds the prefix back."""
-    return (number or "").strip().removeprefix("whatsapp:").strip()
-
-
-class _SeenSids:
-    """MessageSids already accepted, so Twilio retries run once. In memory: a restart forgets them."""
-
-    def __init__(self, limit: int = 10_000):
-        self._sids: OrderedDict[str, None] = OrderedDict()
-        self._limit = limit
-        self._lock = threading.Lock()
-
-    def add(self, sid: str) -> bool:
-        with self._lock:
-            if sid in self._sids:
-                return False
-            self._sids[sid] = None
-            if len(self._sids) > self._limit:
-                self._sids.popitem(last=False)
-            return True
+# The only Twilio form fields an error record keeps.
+LOGGED_FIELDS = ("Body", "From", "NumMedia", "MediaContentType0", "MessageSid")
 
 
 def twilio_router(pipeline: Pipeline, settings: Settings) -> APIRouter:
@@ -63,7 +43,6 @@ def twilio_router(pipeline: Pipeline, settings: Settings) -> APIRouter:
     store, messenger, replies, clock = pipeline.store, pipeline.messenger, pipeline.replies, pipeline.clock
     business_id = settings.business_id
     auth_token = settings.twilio_auth_token.get_secret_value()
-    seen = _SeenSids()
 
     def signature_url(request: Request) -> str:
         # The tunnel rewrites Host, so the URL Twilio signed is PUBLIC_BASE_URL + path, not request.url.
@@ -83,27 +62,30 @@ def twilio_router(pipeline: Pipeline, settings: Settings) -> APIRouter:
         ):
             raise HTTPException(status_code=403, detail="invalid Twilio signature")
         sid = params.get("MessageSid") or params.get("SmsMessageSid") or ""
-        if not sid or seen.add(sid):
+        if not sid or store.mark_inbound_seen(sid):
             background.add_task(handle, params)
         return Response(TWIML, media_type="application/xml")
 
     def handle(params: dict[str, str]) -> None:
-        sender = bare_phone(params.get("From"))
-        rules = store.get_rules(business_id)
-        owner = bare_phone(rules.owner_phone if rules else settings.owner_phone)
-        if owner and sender == owner:
-            try:
-                owner_reply(params, rules.owner_phone if rules else sender)
-            except Exception as exc:
-                logger.exception("owner reply failed")
-                record_error(sender, InputType.TEXT, None, {"error": _describe(exc), "form": params}, None)
+        form = {k: params[k] for k in LOGGED_FIELDS if k in params}
+        sender = None
+        try:
+            sender = normalise_phone(params.get("From") or "")
+            rules = store.get_rules(business_id)
+            owner = rules.owner_phone if rules else settings.owner_phone
+            if owner and sender == owner:
+                owner_reply(params, owner)
+                return
+            msg = inbound_message(params, sender)
+        except Exception as exc:
+            logger.exception("inbound message failed")
+            record_error(sender, InputType.TEXT, None, {"error": _describe(exc), "form": form}, None)
             return
-        msg = inbound_message(params, sender)
         try:
             pipeline.handle_customer_message(msg)
         except Exception as exc:
             logger.exception("customer message failed")
-            customer_failure(msg, exc)
+            customer_failure(msg, exc, form)
 
     def inbound_message(params: dict[str, str], sender: str) -> InboundMessage:
         text = (params.get("Body") or "").strip()
@@ -133,7 +115,7 @@ def twilio_router(pipeline: Pipeline, settings: Settings) -> APIRouter:
             if approval is None or approval.business_id != business_id:
                 say(owner_id, f"No approval with ref {approval_id}.")
                 return
-            pipeline.handle_owner_reply(owner_id, approval_id, CHOICE_STATUS[choice])
+            resolve(owner_id, approval, CHOICE_STATUS[choice])
             return
 
         choice = TEXT_CHOICES.get((params.get("Body") or "").strip().lower())
@@ -143,7 +125,7 @@ def twilio_router(pipeline: Pipeline, settings: Settings) -> APIRouter:
         pipeline.expire_approvals(business_id)
         pending = store.pending_approvals(business_id)
         if len(pending) == 1:
-            pipeline.handle_owner_reply(owner_id, pending[0].approval_id, CHOICE_STATUS[choice])
+            resolve(owner_id, pending[0], CHOICE_STATUS[choice])
         elif not pending:
             say(owner_id, "No approvals are pending.")
         else:
@@ -154,44 +136,84 @@ def twilio_router(pipeline: Pipeline, settings: Settings) -> APIRouter:
                 f"Which one? Reply with your choice and the ref, e.g. {choice_digit(choice)} {pending[0].approval_id}.",
             )
 
+    def resolve(owner_id: str, approval: ApprovalRecord, choice: ApprovalStatus) -> None:
+        try:
+            pipeline.handle_owner_reply(owner_id, approval.approval_id, choice)
+        except Exception as exc:
+            after = store.get_approval(approval.approval_id)
+            was_pending = approval.status == ApprovalStatus.PENDING
+            if not (was_pending and after and after.status == ApprovalStatus.APPROVED and approval.customer_phone):
+                raise
+            logger.exception("customer confirmation after approval failed")
+            append(
+                LogRecord(
+                    timestamp=clock(),
+                    business_id=business_id,
+                    customer_id=approval.customer_phone,
+                    input_type=approval.input_type,
+                    input_language=approval.language,
+                    extracted_fields={**approval.extracted_fields, "error": _describe(exc)},
+                    match_candidate=approval.decision.invoice_id,
+                    match_confidence=approval.match_confidence,
+                    rule_applied=approval.decision.rule_applied,
+                    decision=approval.decision.action,
+                    approval_status=ApprovalStatus.APPROVED,
+                    approver=owner_id,
+                    final_message_sent=None,
+                    step="customer_notify_failed",
+                )
+            )
+
     def say(to: str, body: str) -> None:
         messenger.send_text(to, body)
 
-    def customer_failure(msg: InboundMessage, exc: Exception) -> None:
-        language = detect_language(msg.text) if msg.text else Language.ENGLISH
+    def customer_failure(msg: InboundMessage, exc: Exception, form: dict[str, str]) -> None:
+        language = detect_language(msg.text) if msg.text else last_language(msg.sender_phone)
         body = replies.pending_acknowledgement(language)
         try:
             messenger.send_text(msg.sender_phone, body)
         except Exception:
             logger.exception("could not send the fallback reply")
             body = None
-        fields = {"error": _describe(exc), "text": msg.text, "media_url": msg.media_url}
+        fields = {"error": _describe(exc), "form": form}
         record_error(msg.sender_phone, msg.input_type, language if msg.text else None, fields, body)
 
-    def record_error(
-        customer: str, input_type: InputType, language: Language | None, fields: dict, sent: str | None
-    ) -> None:
+    def last_language(customer: str) -> Language:
         try:
-            store.append_log(
-                LogRecord(
-                    timestamp=clock(),
-                    business_id=business_id,
-                    customer_id=customer,
-                    input_type=input_type,
-                    input_language=language,
-                    extracted_fields=fields,
-                    match_candidate=None,
-                    match_confidence=None,
-                    rule_applied=None,
-                    decision=None,
-                    approval_status=ApprovalStatus.NOT_REQUIRED,
-                    approver=None,
-                    final_message_sent=sent,
-                    step="error",
-                )
-            )
+            records = store.logs(business_id)
+            known = [r.input_language for r in records if r.customer_id == customer and r.input_language]
         except Exception:
-            logger.exception("could not write the error log record")
+            logger.exception("could not read the customer's earlier messages")
+            known = []
+        return known[-1] if known else Language.HINGLISH
+
+    def record_error(
+        customer: str | None, input_type: InputType, language: Language | None, fields: dict, sent: str | None
+    ) -> None:
+        append(
+            LogRecord(
+                timestamp=clock(),
+                business_id=business_id,
+                customer_id=customer,
+                input_type=input_type,
+                input_language=language,
+                extracted_fields=fields,
+                match_candidate=None,
+                match_confidence=None,
+                rule_applied=None,
+                decision=None,
+                approval_status=ApprovalStatus.NOT_REQUIRED,
+                approver=None,
+                final_message_sent=sent,
+                step="error",
+            )
+        )
+
+    def append(record: LogRecord) -> None:
+        try:
+            store.append_log(record)
+        except Exception:
+            logger.exception("could not write the %s log record", record.step)
 
     return router
 

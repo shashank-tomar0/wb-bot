@@ -196,6 +196,11 @@ def test_owner_phone_spaces_are_normalised(client, store):
     assert store.get_rules(BIZ).owner_phone == "+919999900000"
 
 
+def test_owner_phone_pasted_from_whatsapp_is_normalised(client, store):
+    client.post("/onboarding/rules", data={**VALID_RULES, "owner_phone": "whatsapp:+919999900000"})
+    assert store.get_rules(BIZ).owner_phone == "+919999900000"
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -283,6 +288,12 @@ def test_valid_upload_upserts_every_invoice(client, store):
     assert sharma.amount_due == 150000
     assert sharma.due_date == date(2026, 12, 5)
     assert store.get_invoice(BIZ, "INV-2236").amount_due == 2499.50
+
+
+def test_customer_phone_is_stored_in_the_same_form_as_inbound_senders(client, store):
+    csv = HEADER + "INV-1,A,whatsapp:+91 98765-43210,100,2026-01-01,30\n"
+    assert upload(client, csv).status_code == 200
+    assert store.get_invoice(BIZ, "INV-1").customer_phone == "+919876543210"
 
 
 def test_upload_without_phone_column_is_accepted(client, store):
