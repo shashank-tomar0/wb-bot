@@ -33,6 +33,8 @@ PAYMENT = {
 }
 
 # Only MARK_PAID may say the invoice is closed. The pipeline sends it after the owner approves.
+# ACKNOWLEDGE asks for the payment details and never says a payment arrived; "pending" is the
+# "got your message, checking" reply sent while the owner decides.
 TEMPLATES = {
     Language.ENGLISH: {
         Action.MARK_PAID: "{greet} we have received {payment} for invoice {inv}. "
@@ -47,7 +49,9 @@ TEMPLATES = {
         "Could you please share the invoice number this payment is for, so we can update the right one?",
         Action.FLAG_MISMATCH: "{greet} we have received {payment}, thank you. "
         "The amount does not match our records exactly, so we are checking it and will get back to you shortly.",
-        Action.ACKNOWLEDGE: "{greet} thank you for your message. We are checking the details and will confirm shortly.",
+        Action.ACKNOWLEDGE: "{greet} thank you for your message. Could you please share the payment amount "
+        "and the invoice number or UPI reference, so we can update the right invoice?",
+        "pending": "{greet} thank you for your message. We are checking the details and will confirm shortly.",
     },
     Language.HINDI: {
         Action.MARK_PAID: "{greet} बिल {inv} के लिए {payment} मिल गया है। "
@@ -60,7 +64,9 @@ TEMPLATES = {
         "कृपया बिल नंबर बता दीजिए, ताकि हम सही बिल में एंट्री कर सकें।",
         Action.FLAG_MISMATCH: "{greet} {payment} मिल गया है, धन्यवाद। "
         "यह रकम हमारे हिसाब से मेल नहीं खा रही, इसलिए हम इसकी जाँच कर रहे हैं। जल्द ही आपको बताएँगे।",
-        Action.ACKNOWLEDGE: "{greet} आपका मैसेज मिल गया है, धन्यवाद। हम डिटेल की जाँच कर रहे हैं और जल्द ही कन्फ़र्म कर देंगे।",
+        Action.ACKNOWLEDGE: "{greet} मैसेज के लिए धन्यवाद। कृपया पेमेंट की रकम और बिल नंबर या UPI रेफ़रेंस नंबर भेज दीजिए, "
+        "ताकि हम सही बिल में एंट्री कर सकें।",
+        "pending": "{greet} आपका मैसेज मिल गया है, धन्यवाद। हम डिटेल की जाँच कर रहे हैं और जल्द ही कन्फ़र्म कर देंगे।",
     },
     Language.HINGLISH: {
         Action.MARK_PAID: "{greet} bill {inv} ke liye {payment} mil gaya hai. "
@@ -74,7 +80,9 @@ TEMPLATES = {
         "Kripya bill number bata dijiye, taaki hum sahi bill mein entry kar sakein.",
         Action.FLAG_MISMATCH: "{greet} {payment} mil gaya hai, dhanyavaad. "
         "Amount hamare hisaab se match nahi ho raha, isliye hum ise check kar rahe hain. Jaldi hi aapko batayenge.",
-        Action.ACKNOWLEDGE: "{greet} aapka message mil gaya hai, dhanyavaad. "
+        Action.ACKNOWLEDGE: "{greet} message ke liye dhanyavaad. Kripya payment ka amount aur bill number "
+        "ya UPI reference number bhej dijiye, taaki hum sahi bill mein entry kar sakein.",
+        "pending": "{greet} aapka message mil gaya hai, dhanyavaad. "
         "Hum details check kar rahe hain aur jaldi hi confirm kar denge.",
     },
 }
@@ -135,7 +143,7 @@ class Replies:
 
     def pending_acknowledgement(self, language: Language, invoice: Invoice | None = None) -> str:
         """The 'got your message, checking' reply while owner approval is pending. Never says the invoice is closed."""
-        return TEMPLATES[language][Action.ACKNOWLEDGE].format(greet=_greeting(language, invoice))
+        return TEMPLATES[language]["pending"].format(greet=_greeting(language, invoice))
 
     def owner_approval_prompt(self, decision: Decision, payment: ExtractedPayment, invoice: Invoice | None) -> str:
         amount = decision.amount if decision.amount is not None else payment.amount
