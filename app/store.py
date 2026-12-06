@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS payment_claims (
 );
 """
 
+# Holders that ended without applying money; their claim on a bank credit can be taken over.
+DEAD_APPROVALS = (ApprovalStatus.REJECTED.value, ApprovalStatus.NEEDS_INFO.value, ApprovalStatus.TIMED_OUT.value)
+
 
 class SqliteStore:
     """One connection shared across threads. Every statement runs under a lock; writes run in BEGIN IMMEDIATE
@@ -192,6 +195,13 @@ class SqliteStore:
             conn.execute(
                 "INSERT OR IGNORE INTO payment_claims (business_id, payment_ref, approval_id) VALUES (?, ?, ?)",
                 (business_id, payment_ref, approval_id),
+            )
+            conn.execute(
+                f"""UPDATE payment_claims SET approval_id = ?
+                WHERE business_id = ? AND payment_ref = ? AND approval_id IN (
+                    SELECT approval_id FROM approvals WHERE status IN ({",".join("?" * len(DEAD_APPROVALS))})
+                )""",
+                (approval_id, business_id, payment_ref, *DEAD_APPROVALS),
             )
             owner = conn.execute(
                 "SELECT approval_id FROM payment_claims WHERE business_id = ? AND payment_ref = ?",
