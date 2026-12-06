@@ -673,6 +673,9 @@ class TrialWorld(World):
         return [a.approval_id for a in self.store.pending_approvals(BIZ)]
 
 
+STORES = pytest.mark.parametrize("make_store", [FakeStore, lambda: SqliteStore(":memory:")], ids=["fake", "sqlite"])
+
+
 def twiml_messages(response) -> list[str]:
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/xml")
@@ -682,8 +685,11 @@ def twiml_messages(response) -> list[str]:
     return [child.text or "" for child in root]
 
 
-def test_trial_hindi_text_gets_the_hindi_ack_as_twiml_and_the_owner_prompt_stays_held():
-    world = TrialWorld(ExtractedPayment(amount=15000, invoice_ref="INV-2234", language=Language.HINDI))
+@STORES
+def test_trial_hindi_text_gets_the_hindi_ack_as_twiml_and_the_owner_prompt_stays_held(make_store):
+    world = TrialWorld(
+        store=make_store(), payment=ExtractedPayment(amount=15000, invoice_ref="INV-2234", language=Language.HINDI)
+    )
 
     [ack] = twiml_messages(world.customer_says("मैंने 15000 भेज दिया बिल 2234"))
 
@@ -696,10 +702,13 @@ def test_trial_hindi_text_gets_the_hindi_ack_as_twiml_and_the_owner_prompt_stays
     assert world.invoice().status == InvoiceStatus.OPEN
 
 
-def test_trial_voice_note_is_downloaded_transcribed_and_acknowledged_in_the_reply():
+@STORES
+def test_trial_voice_note_is_downloaded_transcribed_and_acknowledged_in_the_reply(make_store):
     transcript = "maine 15000 bhej diya invoice 2234 ke liye"
     world = TrialWorld(
-        ExtractedPayment(amount=15000, invoice_ref="INV-2234", language=Language.HINGLISH), transcript=transcript
+        store=make_store(),
+        payment=ExtractedPayment(amount=15000, invoice_ref="INV-2234", language=Language.HINGLISH),
+        transcript=transcript,
     )
 
     [ack] = twiml_messages(world.customer_says("", NumMedia="1", MediaUrl0=MEDIA, MediaContentType0="audio/ogg"))
@@ -723,8 +732,11 @@ def test_trial_unknown_sender_gets_the_same_question_as_in_default_mode():
     assert trial.held_for(OWNER) == [] and trial.approval_ids() == []
 
 
-def test_trial_confirmation_after_approval_is_delivered_with_the_customers_next_message():
-    world = TrialWorld(ExtractedPayment(amount=15000, invoice_ref="INV-2234", language=Language.HINDI))
+@STORES
+def test_trial_confirmation_after_approval_is_delivered_with_the_customers_next_message(make_store):
+    world = TrialWorld(
+        store=make_store(), payment=ExtractedPayment(amount=15000, invoice_ref="INV-2234", language=Language.HINDI)
+    )
     world.customer_says("मैंने 15000 भेज दिया बिल 2234")
     [approval_id] = world.approval_ids()
 
@@ -742,8 +754,9 @@ def test_trial_confirmation_after_approval_is_delivered_with_the_customers_next_
     assert world.held_for(CUSTOMER) == []
 
 
-def test_trial_reply_is_xml_escaped():
-    world = TrialWorld(ExtractedPayment(amount=15000, invoice_ref="INV-2234"))
+@STORES
+def test_trial_reply_is_xml_escaped(make_store):
+    world = TrialWorld(store=make_store(), payment=ExtractedPayment(amount=15000, invoice_ref="INV-2234"))
     world.store.enqueue_outbound(BIZ, CUSTOMER, 'a < b & "c" > d</Message><Message>x', "text")
 
     response = world.customer_says("paid 15000")
@@ -753,8 +766,9 @@ def test_trial_reply_is_xml_escaped():
     assert "&lt;/Message&gt;" in response.text
 
 
-def test_trial_duplicate_message_sid_returns_empty_twiml_and_keeps_held_messages():
-    world = TrialWorld(ExtractedPayment(amount=15000, invoice_ref="INV-2234"))
+@STORES
+def test_trial_duplicate_message_sid_returns_empty_twiml_and_keeps_held_messages(make_store):
+    world = TrialWorld(store=make_store(), payment=ExtractedPayment(amount=15000, invoice_ref="INV-2234"))
     form = {"From": f"whatsapp:{CUSTOMER}", "Body": "paid 15000"}
     assert len(twiml_messages(world.post_twilio(form, sid="SMdup"))) == 1
     world.store.enqueue_outbound(BIZ, CUSTOMER, "later confirmation", "text")
@@ -795,8 +809,9 @@ def test_trial_store_failure_while_taking_replies_still_returns_twiml():
     assert len(world.held_for(CUSTOMER)) == 1  # still held for the next message
 
 
-def test_trial_owner_message_gets_their_own_held_messages():
-    world = TrialWorld(ExtractedPayment(amount=15000, invoice_ref="INV-2234"))
+@STORES
+def test_trial_owner_message_gets_their_own_held_messages(make_store):
+    world = TrialWorld(store=make_store(), payment=ExtractedPayment(amount=15000, invoice_ref="INV-2234"))
     world.customer_says("paid 15000")
     [prompt] = world.held_for(OWNER)
 
