@@ -12,7 +12,7 @@ from html import escape
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from app.api.auth import ADMIN_COOKIE, admin_guard
+from app.api.auth import admin_guard, remember_admin
 from app.domain import ApprovalStatus, InputType, LogRecord
 from app.pipeline import Pipeline
 from app.statement import parse_statement_report
@@ -84,7 +84,7 @@ def admin_router(pipeline: Pipeline, *, admin_token: str, business_id: str) -> A
     def logs_html(request: Request) -> HTMLResponse:
         response = HTMLResponse(_logs_page([r.model_dump(mode="json") for r in newest_first()]))
         if "token" in request.query_params:
-            response.set_cookie(ADMIN_COOKIE, admin_token, httponly=True, samesite="strict", path="/")
+            remember_admin(response, admin_token)
         return response
 
     @router.get("/approvals")

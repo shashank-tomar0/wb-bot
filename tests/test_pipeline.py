@@ -1,3 +1,5 @@
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -1427,3 +1429,100 @@ def test_demo_case4_unknown_sender_is_asked_for_the_bill_number_without_ids():
         "Kripya bill number bata dijiye, taaki hum sahi bill mein entry kar sakein."
     )
     assert "INV-" not in reply
+
+
+# --- approve applies with expected_balance (WB-33) -----------------------------------------------------------------
+
+
+class PaidMeanwhileStore(FakeStore):
+    """Another worker's approval pays the invoice after our re-check passed and before our apply_payment runs."""
+
+    def apply_payment(self, business_id, invoice_id, amount, *, expected_balance=None):
+        if not getattr(self, "raced", False):
+            self.raced = True
+            super().apply_payment(business_id, invoice_id, self.invoices[(business_id, invoice_id)].balance)
+        return super().apply_payment(business_id, invoice_id, amount, expected_balance=expected_balance)
+
+
+def paid_meanwhile_world(payment: ExtractedPayment | None = None) -> World:
+    w = World(MARK_PAID, payment=payment)
+    racy = PaidMeanwhileStore()
+    racy.rules, racy.invoices = w.store.rules, w.store.invoices
+    w.store = racy
+    w.pipeline = w.make_pipeline(MARK_PAID)
+    return w
+
+
+def test_approve_racing_another_payment_applies_nothing_and_tells_the_owner():
+    w = paid_meanwhile_world()
+    w.customer_says()
+    approval_id = w.only_approval_id()
+
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+
+    assert w.invoice().amount_paid == 15000
+    assert w.invoice().status == InvoiceStatus.PAID
+    stale = w.store.logs(BIZ)[-1]
+    assert (stale.step, stale.approval_status, stale.approver) == ("stale_decision", ApprovalStatus.APPROVED, OWNER)
+    numbers = stale.extracted_fields
+    assert numbers["applied"] is False
+    assert (numbers["decision_action"], numbers["decision_amount"]) == (Action.MARK_PAID, 15000)
+    assert (numbers["invoice_balance"], numbers["invoice_status"]) == (0, InvoiceStatus.PAID)
+    [notice] = w.texts_to(OWNER)
+    assert approval_id in notice and "INV-2234" in notice and "₹15,000" in notice and "₹0" in notice
+    assert "payment_applied" not in w.steps()
+    assert w.texts_to(CUSTOMER) == ["[hi] checking"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="WB-33 contract gap: the claim must precede apply (cross-invoice double pay), and no port releases it",
+)
+def test_approve_racing_another_payment_leaves_its_bank_credit_unclaimed():
+    w = paid_meanwhile_world(
+        ExtractedPayment(amount=15000, invoice_ref="2234", upi_ref="412345678901", language=Language.HINDI)
+    )
+    w.customer_says("maine 15000 bheje, UPI ref 412345678901", input_type=InputType.UPI_REF)
+
+    w.pipeline.handle_owner_reply(OWNER, w.only_approval_id(), ApprovalStatus.APPROVED)
+
+    assert w.steps()[-1] == "stale_decision"
+    assert w.store.claim_payment_ref(BIZ, "412345678901", "apr_other") is True
+
+
+class RendezvousStore(SqliteStore):
+    """Holds each worker thread's first get_invoice until both have read it, so both re-checks pass before either
+    applies."""
+
+    def __init__(self, path: str):
+        super().__init__(path)
+        self.both_read = threading.Barrier(2, timeout=5)
+        self.waited = threading.local()
+
+    def get_invoice(self, business_id, invoice_id):
+        invoice = super().get_invoice(business_id, invoice_id)
+        worker = threading.current_thread() is not threading.main_thread()
+        if worker and not getattr(self.waited, "done", False):
+            self.waited.done = True
+            self.both_read.wait()
+        return invoice
+
+
+def test_two_approvals_for_one_invoice_approved_from_two_threads_pay_it_once(tmp_path):
+    w = sqlite_world(tmp_path)
+    customer_pays(w, 15000, upi_ref="412345678901")
+    customer_pays(w, 15000, upi_ref="499999999999")
+    approval_ids = pending_ids(w)
+    w.store = w.pipeline.store = RendezvousStore(str(tmp_path / "wb.db"))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = [pool.submit(w.pipeline.handle_owner_reply, OWNER, a, ApprovalStatus.APPROVED) for a in approval_ids]
+        for reply in replies:
+            reply.result()
+
+    assert w.invoice().amount_paid == 15000
+    assert w.invoice().status == InvoiceStatus.PAID
+    assert w.steps().count("payment_applied") == 1
+    assert w.steps().count("stale_decision") == 1
+    [notice] = w.texts_to(OWNER)
+    assert "₹0" in notice
