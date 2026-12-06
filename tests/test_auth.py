@@ -24,3 +24,9 @@ def test_wrong_or_missing_token_401_and_unconfigured_503():
     assert client("s3cret").get("/x").status_code == 401
     assert client("s3cret").get("/x?token=nope").status_code == 401
     assert client("").get("/x?token=").status_code == 503
+
+
+def test_cookie_token_accepted():
+    c = client("s3cret")
+    c.cookies.set("wb_admin", "s3cret")
+    assert c.get("/x").status_code == 200
