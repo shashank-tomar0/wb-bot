@@ -1,7 +1,8 @@
 """Spec 5.1 onboarding: a plain HTML form for business rules and an invoice CSV upload.
 
 Rules come from fixed form fields only (no free-text NLU, spec 4). Invoice close and write-off approval are not form
-fields: BusinessRules hardcodes them to True, and the form only states that.
+fields: BusinessRules hardcodes them to True, and the form only states that. `auto_confirm_exact_match` is not read by
+the pipeline, so the form omits it and saving rules keeps the stored value.
 """
 
 from __future__ import annotations
@@ -12,12 +13,11 @@ import math
 import re
 from datetime import date, datetime
 from html import escape
-from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request, UploadFile
 from fastapi.responses import HTMLResponse
 
-from app.api.auth import admin_guard
+from app.api.auth import ADMIN_COOKIE, admin_guard
 from app.config import get_settings
 from app.domain import BusinessRules, Invoice, InvoiceStatus
 from app.phones import normalise_phone
@@ -38,30 +38,30 @@ class _Invalid(ValueError):
 
 
 def onboarding_router(store: Store, *, admin_token: str, business_id: str | None = None) -> APIRouter:
-    """Every route needs `admin_token` (WB-11 admin endpoints) as header `X-Admin-Token` or query `?token=`.
+    """Every route needs `admin_token` (WB-11 admin endpoints) as header `X-Admin-Token`, the admin cookie or `?token=`.
 
+    GET /onboarding?token= sets the admin cookie so the forms post without the token in their URLs.
     An empty `admin_token` refuses every route with 503. The app passes `settings.admin_token.get_secret_value()`.
     `business_id` defaults to Settings.business_id (single business per deployment).
     """
     biz = business_id or get_settings().business_id
     router = APIRouter(dependencies=[Depends(admin_guard(admin_token))])
 
-    def page(values: dict[str, str], **kwargs) -> str:
-        # Browsers cannot set headers on a form POST, so the token rides in each form's action URL.
-        return _page(values, query="?" + urlencode({"token": admin_token}), **kwargs)
-
     @router.get("/onboarding", response_class=HTMLResponse)
-    def form() -> HTMLResponse:
-        return HTMLResponse(page(_form_values(store.get_rules(biz))))
+    def form(request: Request) -> HTMLResponse:
+        response = HTMLResponse(_page(_form_values(store.get_rules(biz))))
+        if "token" in request.query_params:
+            response.set_cookie(ADMIN_COOKIE, admin_token, httponly=True, samesite="strict", path="/")
+        return response
 
     @router.post("/onboarding/rules", response_class=HTMLResponse)
     async def save_rules(request: Request) -> HTMLResponse:
         submitted = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
-        rules, errors = _parse_rules(biz, submitted)
+        rules, errors = _parse_rules(biz, submitted, store.get_rules(biz))
         if errors:
-            return HTMLResponse(page(_submitted_values(submitted), rule_errors=errors), status_code=400)
+            return HTMLResponse(_page(_submitted_values(submitted), rule_errors=errors), status_code=400)
         store.save_rules(rules)
-        return HTMLResponse(page(_form_values(rules), notice="Rules saved."))
+        return HTMLResponse(_page(_form_values(rules), notice="Rules saved."))
 
     @router.post("/onboarding/invoices", response_class=HTMLResponse)
     async def upload_invoices(file: UploadFile) -> HTMLResponse:
@@ -74,9 +74,9 @@ def onboarding_router(store: Store, *, admin_token: str, business_id: str | None
             except _Invalid as exc:
                 errors.append(f"row {row_no}: {exc}")
         if errors:
-            return HTMLResponse(page(current, invoice_errors=errors), status_code=400)
+            return HTMLResponse(_page(current, invoice_errors=errors), status_code=400)
         store.upsert_invoices(biz, invoices)
-        return HTMLResponse(page(current, notice=f"Uploaded {len(invoices)} invoices."))
+        return HTMLResponse(_page(current, notice=f"Uploaded {len(invoices)} invoices."))
 
     return router
 
@@ -84,7 +84,9 @@ def onboarding_router(store: Store, *, admin_token: str, business_id: str | None
 # --- rules ----------------------------------------------------------------------------------------------------------
 
 
-def _parse_rules(business_id: str, form: dict[str, str]) -> tuple[BusinessRules | None, list[str]]:
+def _parse_rules(
+    business_id: str, form: dict[str, str], stored: BusinessRules | None
+) -> tuple[BusinessRules | None, list[str]]:
     errors: list[str] = []
 
     def field(name: str, parse):
@@ -103,8 +105,9 @@ def _parse_rules(business_id: str, form: dict[str, str]) -> tuple[BusinessRules 
     }
     if errors:
         return None, errors
-    auto_confirm = form.get("auto_confirm_exact_match", "").lower() in {"on", "true", "1", "yes"}
-    return BusinessRules(business_id=business_id, auto_confirm_exact_match=auto_confirm, **values), []
+    if stored is not None:
+        values["auto_confirm_exact_match"] = stored.auto_confirm_exact_match
+    return BusinessRules(business_id=business_id, **values), []
 
 
 def _phone(raw: str) -> str:
@@ -260,7 +263,6 @@ def _form_values(rules: BusinessRules | None) -> dict[str, str]:
     rules = rules or BusinessRules(business_id="", owner_phone="")
     return {
         "owner_phone": rules.owner_phone,
-        "auto_confirm_exact_match": "on" if rules.auto_confirm_exact_match else "",
         "escalation_thresholds_days": ", ".join(str(d) for d in rules.escalation_thresholds_days),
         "match_confidence_threshold": f"{rules.match_confidence_threshold:g}",
         "ambiguity_margin": f"{rules.ambiguity_margin:g}",
@@ -285,12 +287,8 @@ def _page(
     rule_errors: list[str] | None = None,
     invoice_errors: list[str] | None = None,
     notice: str = "",
-    query: str = "",
 ) -> str:
-    """`query` is appended to each form action (carries the admin token); it is HTML-escaped here."""
-    q = escape(query, quote=True)
     v = {k: escape(s, quote=True) for k, s in values.items()}
-    checked = " checked" if values.get("auto_confirm_exact_match") else ""
     notice_html = f'<p class="notice">{escape(notice)}</p>' if notice else ""
     columns = ", ".join(REQUIRED_COLUMNS[:2] + OPTIONAL_COLUMNS + REQUIRED_COLUMNS[2:])
     return f"""<!doctype html>
@@ -300,11 +298,9 @@ def _page(
 {notice_html}
 <h2>Business rules</h2>
 {_error_list(rule_errors or [])}
-<form method="post" action="/onboarding/rules{q}">
+<form method="post" action="/onboarding/rules">
 <p><label>Owner WhatsApp number <input name="owner_phone" value="{v["owner_phone"]}"
  placeholder="+919876543210" required></label></p>
-<p><label><input type="checkbox" name="auto_confirm_exact_match"{checked}>
- Auto-confirm exact amount match from a known payer</label></p>
 <p><label>Escalation thresholds (days overdue, ascending) <input name="escalation_thresholds_days"
  value="{v["escalation_thresholds_days"]}" placeholder="15, 30, 45" required></label></p>
 <p><label>Match confidence threshold (0 to 1) <input name="match_confidence_threshold" type="number" step="any"
@@ -313,13 +309,14 @@ def _page(
  step="any" min="0" max="0.5" value="{v["ambiguity_margin"]}" required></label></p>
 <p><label>Approval timeout (minutes) <input name="approval_timeout_minutes" type="number" min="1" step="1"
  value="{v["approval_timeout_minutes"]}" required></label></p>
-<p>Invoice close always requires owner approval.<br>Write-off always requires owner approval.<br>
+<p>Every action that closes money needs the owner's Approve on WhatsApp, even for an exact amount match.<br>
+ Invoice close always requires owner approval.<br>Write-off always requires owner approval.<br>
  These are fixed and cannot be changed.</p>
 <p><button type="submit">Save rules</button></p>
 </form>
 <h2>Invoices</h2>
 {_error_list(invoice_errors or [])}
-<form method="post" action="/onboarding/invoices{q}" enctype="multipart/form-data">
+<form method="post" action="/onboarding/invoices" enctype="multipart/form-data">
 <p>CSV columns: {escape(columns)} (customer_phone optional). Dates as YYYY-MM-DD or DD/MM/YYYY.
  The whole file is rejected if any row is invalid.</p>
 <p><input type="file" name="file" accept=".csv,text/csv" required></p>

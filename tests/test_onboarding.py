@@ -2,11 +2,13 @@ import html
 import re
 from datetime import date
 from pathlib import Path
+from urllib.parse import quote_plus
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.api.auth import ADMIN_COOKIE
 from app.api.onboarding import onboarding_router
 from app.domain import BusinessRules, Invoice, InvoiceStatus
 from tests.fakes import FakeStore
@@ -19,7 +21,6 @@ HEADER = "invoice_id,customer_name,customer_phone,amount_due,due_date,credit_ter
 
 VALID_RULES = {
     "owner_phone": "+919999900000",
-    "auto_confirm_exact_match": "on",
     "escalation_thresholds_days": "15, 30, 45",
     "match_confidence_threshold": "0.8",
     "ambiguity_margin": "0.15",
@@ -68,12 +69,15 @@ def test_missing_token_is_401(anon, method, path, kwargs):
 
 
 @pytest.mark.parametrize("method,path,kwargs", ROUTES)
-@pytest.mark.parametrize("how", ["header", "query"])
+@pytest.mark.parametrize("how", ["header", "query", "cookie"])
 def test_wrong_token_is_401(anon, method, path, kwargs, how):
     if how == "header":
         r = getattr(anon, method)(path, headers={"X-Admin-Token": "wrong"}, **kwargs)
-    else:
+    elif how == "query":
         r = getattr(anon, method)(path, params={"token": "wrong"}, **kwargs)
+    else:
+        anon.cookies.set(ADMIN_COOKIE, "wrong")
+        r = getattr(anon, method)(path, **kwargs)
     assert r.status_code == 401
 
 
@@ -104,25 +108,48 @@ def test_rejected_invoice_upload_saves_nothing(anon, store):
     assert store.invoices == {}
 
 
-def test_browser_flow_carries_token_in_form_actions(anon, store):
-    """A browser opens /onboarding?token=... and submits the forms without setting any header."""
-    page = anon.get("/onboarding", params={"token": "a&b"}).text  # wrong token: still 401
-    assert "a&b" not in page
+def test_query_token_sets_strict_http_only_admin_cookie(anon):
+    r = anon.get("/onboarding", params={"token": TOKEN})
+    assert r.status_code == 200
+    cookie = r.headers["set-cookie"]
+    assert cookie.startswith(f"{ADMIN_COOKIE}={TOKEN};")
+    assert "HttpOnly" in cookie
+    assert "SameSite=strict" in cookie
+    assert "Path=/" in cookie
+
+
+@pytest.mark.parametrize("sent", [{"headers": AUTH}, {"params": {"token": "wrong"}}])
+def test_only_a_correct_query_token_sets_the_cookie(anon, sent):
+    assert "set-cookie" not in anon.get("/onboarding", **sent).headers
+
+
+def test_browser_flow_posts_with_the_cookie_alone(anon, store):
+    """A browser opens /onboarding?token=... once, then submits the forms without a header or query token."""
     page = anon.get("/onboarding", params={"token": TOKEN}).text
     actions = re.findall(r'action="([^"]+)"', page)
-    assert actions == [f"/onboarding/rules?token={TOKEN}", f"/onboarding/invoices?token={TOKEN}"]
-    rules_url, invoices_url = (html.unescape(a) for a in actions)
-    assert anon.post(rules_url, data=VALID_RULES).status_code == 200
+    assert actions == ["/onboarding/rules", "/onboarding/invoices"]
+    assert anon.post("/onboarding/rules", data=VALID_RULES).status_code == 200
     assert store.get_rules(BIZ).owner_phone == "+919999900000"
-    r = anon.post(invoices_url, files={"file": ("i.csv", FIXTURE.read_bytes(), "text/csv")})
+    r = anon.post("/onboarding/invoices", files={"file": ("i.csv", FIXTURE.read_bytes(), "text/csv")})
     assert r.status_code == 200
-    assert re.findall(r'action="([^"]+)"', r.text) == actions  # result page keeps the token too
+    assert re.findall(r'action="([^"]+)"', r.text) == actions
 
 
-def test_token_in_form_action_is_url_encoded(store):
-    c = make_client(store, admin_token="a&b c/<x>")
-    page = c.get("/onboarding", params={"token": "a&b c/<x>"}).text
-    assert 'action="/onboarding/rules?token=a%26b+c%2F%3Cx%3E"' in page
+def test_pages_never_contain_the_token(store):
+    secret = "a&b c/<x>"
+    c = make_client(store, admin_token=secret)
+    pages = [
+        c.get("/onboarding", params={"token": secret}),
+        c.post("/onboarding/rules", data=VALID_RULES),
+        c.post("/onboarding/rules", data={**VALID_RULES, "owner_phone": ""}),
+        c.post("/onboarding/invoices", files={"file": ("i.csv", FIXTURE.read_bytes(), "text/csv")}),
+        c.post("/onboarding/invoices", files={"file": ("i.csv", b"x", "text/csv")}),
+    ]
+    assert [p.status_code for p in pages] == [200, 200, 400, 200, 400]
+    for p in pages:
+        assert "token=" not in p.text
+        for form in (secret, html.escape(secret), quote_plus(secret)):
+            assert form not in p.text
 
 
 # --- GET /onboarding -------------------------------------------------------------------------------------------------
@@ -134,7 +161,6 @@ def test_form_has_every_rule_field_and_invoice_upload(client):
     assert r.headers["content-type"].startswith("text/html")
     for field in [
         'name="owner_phone"',
-        'name="auto_confirm_exact_match"',
         'name="escalation_thresholds_days"',
         'name="match_confidence_threshold"',
         'name="ambiguity_margin"',
@@ -149,6 +175,13 @@ def test_form_states_close_and_write_off_always_need_approval_without_inputs_for
     assert "Invoice close always requires owner approval" in text
     assert "Write-off always requires owner approval" in text
     assert "requires_approval" not in text  # no form field can toggle them
+
+
+def test_form_has_no_auto_confirm_option_and_says_the_owner_approves_every_money_close(client):
+    text = client.get("/onboarding").text
+    assert "auto_confirm" not in text
+    assert "Auto-confirm" not in text
+    assert "Every action that closes money needs the owner's Approve" in text
 
 
 def test_form_prefills_saved_rules_and_escapes_them(client, store):
@@ -170,7 +203,6 @@ def test_rules_round_trip(client, store):
     assert store.get_rules(BIZ) == BusinessRules(
         business_id=BIZ,
         owner_phone="+919999900000",
-        auto_confirm_exact_match=True,
         escalation_thresholds_days=[15, 30, 45],
         match_confidence_threshold=0.8,
         ambiguity_margin=0.15,
@@ -182,13 +214,14 @@ def test_rules_round_trip(client, store):
     assert 'value="0.8"' in form
     assert 'value="0.15"' in form
     assert 'value="90"' in form
-    assert "checked" in form
 
 
-def test_unchecked_auto_confirm_saves_false(client, store):
-    data = {k: v for k, v in VALID_RULES.items() if k != "auto_confirm_exact_match"}
+@pytest.mark.parametrize("stored", [True, False])
+def test_saving_rules_keeps_the_stored_auto_confirm_value_and_ignores_a_submitted_one(client, store, stored):
+    store.save_rules(BusinessRules(business_id=BIZ, owner_phone="+911111111111", auto_confirm_exact_match=stored))
+    data = {**VALID_RULES, "auto_confirm_exact_match": "" if stored else "on"}
     assert client.post("/onboarding/rules", data=data).status_code == 200
-    assert store.get_rules(BIZ).auto_confirm_exact_match is False
+    assert store.get_rules(BIZ).auto_confirm_exact_match is stored
 
 
 def test_owner_phone_spaces_are_normalised(client, store):
