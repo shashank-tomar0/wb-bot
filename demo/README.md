@@ -13,7 +13,7 @@ FastAPI's `TestClient`, and uses the real `SqliteStore` (a temp file), `RuleEngi
 | `data/invoices.csv` | 8 open invoices for small distributor customers, including Sharma Traders and Sharma Trading Co, one owner and one phone, for the ambiguous case |
 | `data/statement.csv` | HDFC-style statement export. The 22/11 credit `UPI/412345678901/MEERA GEN STR` is the bank row for case 3, the 23/11 credit `UPI/409876543210/PATEL PROV` (₹4,000) the one for case 6 |
 | `data/rules.json` | The business rules posted to `/onboarding/rules` |
-| `scripted_sie.json` | Offline mode only: hand-written stand-ins for SIE responses. No model produced these |
+| `scripted_sie.json` | Offline mode only: stand-ins for SIE responses. Case 2's transcript and spans were copied from live SIE output; the rest are hand-written |
 | `run_demo.py` | The runner. The expected outcome for each case is in its `CASES` list |
 | `out/log.json` | Written on each run: every LogRecord, the per-case outcome and the mode label |
 | `out/summary.md` | Written on each run: the summary table |
@@ -30,7 +30,8 @@ client that answers from `scripted_sie.json`:
 - `extract` on text returns the scripted entity spans for the case. The extractor's own normalisation and regex
   fallback run on them as usual.
 - `extract` on audio returns the scripted transcript. The voice note bytes are read from
-  `tests/fixtures/hinglish_payment.ogg` but nothing listens to them.
+  `tests/fixtures/hindi_tts_payment.ogg` but nothing listens to them. The scripted transcript and spans for case 2
+  are what live Whisper and `gliner2-large-v1` returned for that file (`.prove-it/sie-whisper-tts.txt` line 1).
 - `score` returns the scripted reranker scores. `encode` returns one-hot invoice vectors so the shortlist follows the
   same scores.
 
@@ -50,7 +51,7 @@ uv run python demo/run_demo.py --live
 ```
 
 The statement upload and the same seven cases go to SIE Serverless with the models named in `app/config.py`. Case 2 sends
-`tests/fixtures/hinglish_payment.ogg` to the speech-to-text model, so its transcript, and with it the extracted amount
+`tests/fixtures/hindi_tts_payment.ogg` to the speech-to-text model, so its transcript, and with it the extracted amount
 and match, depends on what the model hears. WhatsApp messages are still printed, not sent. Real models can score
 differently from the script, so a live run can exit 1 with `DIFF` lines that show what changed.
 
@@ -90,7 +91,11 @@ curl -H "X-Admin-Token: $ADMIN_TOKEN" -F file=@demo/data/statement.csv "$PUBLIC_
 
 1. In the Twilio console open Messaging > Try it out > Send a WhatsApp message. From each phone that will take part
    (the owner and any test customer), send `join <your-sandbox-code>` to the sandbox number `+1 415 523 8886`.
-   The code is shown on that page.
+   The code is shown on that page. Newer trial accounts get "Send WhatsApp to a verified number" instead: send
+   `join twilio-trial` to `+1 737 250 8034` (or scan the QR code), and set `TWILIO_WHATSAPP_FROM=whatsapp:+17372508034`.
+   That flow allows one active recipient at a time and you reconnect to switch, so the owner and the customer cannot
+   both receive messages in one session. The classic sandbox, where every joined phone receives, suits the demo
+   better.
 2. Fill in `.env` (see `.env.example`): `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `OWNER_PHONE` (the owner's
    WhatsApp number, e.g. `+919812345678`), `ADMIN_TOKEN` (any long random string), `SIE_API_KEY`.
 3. Create the owner approval template with Approve / Reject / Needs info buttons and put the printed `HX...` sid in
