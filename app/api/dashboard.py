@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import hmac
 import json
 import logging
 from html import escape
 
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from app.api.auth import admin_guard
 from app.domain import ApprovalStatus, InputType, LogRecord
 from app.pipeline import Pipeline
 from app.statement import parse_statement_report
@@ -17,19 +17,6 @@ from app.statement import parse_statement_report
 logger = logging.getLogger(__name__)
 
 LOG_COLUMNS = list(LogRecord.model_fields)
-
-
-def admin_guard(admin_token: str):
-    """Same contract as the onboarding router: header `X-Admin-Token` or `?token=`; 503 when no token is set."""
-
-    def require_admin(request: Request) -> None:
-        if not admin_token:
-            raise HTTPException(status_code=503, detail="admin token is not configured")
-        sent = request.headers.get("x-admin-token") or request.query_params.get("token") or ""
-        if not hmac.compare_digest(sent.encode(), admin_token.encode()):
-            raise HTTPException(status_code=401, detail="invalid admin token")
-
-    return require_admin
 
 
 def admin_router(pipeline: Pipeline, *, admin_token: str, business_id: str) -> APIRouter:

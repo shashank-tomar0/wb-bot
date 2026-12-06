@@ -1,8 +1,11 @@
-"""End to end through the HTTP app: real RuleEngine, Replies and SqliteStore; fakes only for SIE and the messenger."""
+"""End to end through the HTTP app: real RuleEngine, Replies and SqliteStore; fakes only for SIE and the messenger.
+
+Posts carry no MessageSid unless a test passes one: dedupe goes through Store.mark_inbound_seen, and the dedupe tests
+use FakeStore.
+"""
 
 from __future__ import annotations
 
-import itertools
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -12,8 +15,9 @@ from twilio.request_validator import RequestValidator
 from app.config import Settings
 from app.domain import ExtractedPayment, Invoice, InvoiceStatus, Language
 from app.main import Deps, create_app
+from app.replies import Replies
 from app.store import SqliteStore
-from tests.fakes import FakeExtractor, FakeMatcher, FakeMessenger, FakeTranscriber
+from tests.fakes import FakeExtractor, FakeMatcher, FakeMessenger, FakeStore, FakeTranscriber
 
 BIZ = "biz_001"
 OWNER = "+919800000000"
@@ -23,7 +27,6 @@ ADMIN = "admin-s3cret"
 BASE = "https://bot.example.com"
 IST = timezone(timedelta(hours=5, minutes=30))
 T0 = datetime(2026, 11, 25, 10, 0, tzinfo=IST)
-_sids = itertools.count(1)
 
 
 class Clock:
@@ -49,6 +52,20 @@ class BrokenExtractor:
         raise RuntimeError("SIE extract failed: 503")
 
 
+class BrokenTranscriber:
+    def transcribe(self, audio: bytes, content_type: str) -> str:
+        raise RuntimeError("SIE speech-to-text failed: 503")
+
+
+class CustomerSendFailsAfterFirst(RecordingMessenger):
+    """The customer's first text (the acknowledgement) goes out; every later text to them fails."""
+
+    def send_text(self, to: str, body: str) -> str:
+        if to == CUSTOMER and any(m["to"] == CUSTOMER for m in self.sent):
+            raise RuntimeError("Twilio 63016: outside the 24h window")
+        return super().send_text(to, body)
+
+
 def settings(**overrides) -> Settings:
     values = {
         "twilio_auth_token": TOKEN,
@@ -69,9 +86,12 @@ class World:
         confident: bool = True,
         transcript: str = "",
         extractor=None,
+        transcriber=None,
+        store=None,
+        messenger=None,
         **setting_overrides,
     ):
-        self.store = SqliteStore(":memory:")
+        self.store = store or SqliteStore(":memory:")
         self.store.upsert_invoices(
             BIZ,
             [
@@ -92,24 +112,27 @@ class World:
                 ),
             ],
         )
-        self.messenger = RecordingMessenger()
+        self.messenger = messenger or RecordingMessenger()
         self.extractor = extractor or FakeExtractor(payment or ExtractedPayment(amount=15000))
         self.clock = Clock(T0)
-        self.app = create_app(
-            settings(**setting_overrides),
-            deps=Deps(
-                store=self.store,
-                messenger=self.messenger,
-                extractor=self.extractor,
-                transcriber=FakeTranscriber(transcript),
-                matcher=FakeMatcher(scores if scores is not None else {"INV-2234": 1.0}, confident),
-                clock=self.clock,
-            ),
+        self.settings = settings(**setting_overrides)
+        self.deps = Deps(
+            store=self.store,
+            messenger=self.messenger,
+            extractor=self.extractor,
+            transcriber=transcriber or FakeTranscriber(transcript),
+            matcher=FakeMatcher(scores if scores is not None else {"INV-2234": 1.0}, confident),
+            clock=self.clock,
         )
-        self.client = TestClient(self.app).__enter__()  # runs the lifespan, which seeds the owner's rules
+        self.start()
+
+    def start(self) -> None:
+        """A new app process over the same store and adapters; entering the client runs the lifespan (rule seeding)."""
+        self.app = create_app(self.settings, deps=self.deps)
+        self.client = TestClient(self.app).__enter__()
 
     def post_twilio(self, form: dict, signature: str | None = None, sid: str | None = None):
-        form = {"MessageSid": sid or f"SM{next(_sids):032d}", "NumMedia": "0", **form}
+        form = {"NumMedia": "0", **form} | ({"MessageSid": sid} if sid else {})
         if signature is None:
             signature = RequestValidator(TOKEN).compute_signature(f"{BASE}/twilio/whatsapp", form)
         return self.client.post("/twilio/whatsapp", data=form, headers={"X-Twilio-Signature": signature})
@@ -305,7 +328,7 @@ def test_signature_is_checked_against_public_base_url_not_the_request_host():
 
 
 def test_duplicate_message_sid_is_processed_once():
-    world = World(ExtractedPayment(amount=15000, invoice_ref="INV-2234"))
+    world = World(ExtractedPayment(amount=15000, invoice_ref="INV-2234"), store=FakeStore())
     form = {"From": f"whatsapp:{CUSTOMER}", "Body": "paid 15000"}
 
     assert_empty_twiml(world.post_twilio(form, sid="SMdup"))
@@ -313,6 +336,28 @@ def test_duplicate_message_sid_is_processed_once():
 
     assert len(world.approval_ids()) == 1
     assert len(world.texts_to(CUSTOMER)) == 1
+
+
+def test_duplicate_message_sid_after_a_restart_is_still_processed_once():
+    world = World(ExtractedPayment(amount=15000, invoice_ref="INV-2234"), store=FakeStore())
+    form = {"From": f"whatsapp:{CUSTOMER}", "Body": "paid 15000"}
+    world.post_twilio(form, sid="SMdup")
+
+    world.start()
+    assert_empty_twiml(world.post_twilio(form, sid="SMdup"))
+
+    assert len(world.approval_ids()) == 1
+    assert len(world.texts_to(CUSTOMER)) == 1
+
+
+def test_distinct_message_sids_are_each_processed():
+    world = World(ExtractedPayment(amount=10000, invoice_ref="INV-2234"), store=FakeStore())
+    form = {"From": f"whatsapp:{CUSTOMER}", "Body": "paid 10000"}
+
+    world.post_twilio(form, sid="SM1")
+    world.post_twilio(form, sid="SM2")
+
+    assert len(world.approval_ids()) == 2
 
 
 def test_sie_failure_is_logged_and_customer_gets_a_polite_reply_in_their_language():
@@ -328,6 +373,93 @@ def test_sie_failure_is_logged_and_customer_gets_a_polite_reply_in_their_languag
     assert error["input_language"] == "hi"
     assert "503" in error["extracted_fields"]["error"]
     assert error["final_message_sent"] == reply
+
+
+def test_voice_note_failure_replies_in_the_language_of_the_customers_last_message():
+    world = World(ExtractedPayment(amount=10000, language=Language.HINDI), transcriber=BrokenTranscriber())
+    world.customer_says("मैंने 10000 भेज दिया")
+
+    world.customer_says("", NumMedia="1", MediaUrl0="https://api.twilio.com/m/ME1", MediaContentType0="audio/ogg")
+
+    ack, fallback = world.texts_to(CUSTOMER)
+    assert "जल्द" in fallback
+    [error] = [r for r in world.logs() if r["step"] == "error"]
+    assert error["input_type"] == "voice"
+    assert error["input_language"] is None  # the voice note's own language is unknown
+    assert error["final_message_sent"] == fallback
+
+
+def test_voice_note_failure_from_a_new_customer_replies_in_hinglish():
+    world = World(transcriber=BrokenTranscriber())
+
+    world.customer_says("", NumMedia="1", MediaUrl0="https://api.twilio.com/m/ME1", MediaContentType0="audio/ogg")
+
+    [fallback] = world.texts_to(CUSTOMER)
+    assert fallback == Replies().pending_acknowledgement(Language.HINGLISH)
+
+
+def test_failed_customer_confirmation_after_approval_is_logged_against_the_customer():
+    world = World(ExtractedPayment(amount=15000, invoice_ref="INV-2234"), messenger=CustomerSendFailsAfterFirst())
+    world.customer_says("paid 15000 for INV-2234")
+    [approval_id] = world.approval_ids()
+
+    assert_empty_twiml(world.owner_says("Approve", payload=f"approve:{approval_id}"))
+
+    assert world.invoice().status == InvoiceStatus.PAID
+    [failed] = [r for r in world.logs() if r["step"] == "customer_notify_failed"]
+    assert failed["customer_id"] == CUSTOMER
+    assert failed["approval_status"] == "approved"
+    assert failed["approver"] == OWNER
+    assert "63016" in failed["extracted_fields"]["error"]
+    assert failed["final_message_sent"] is None
+    assert not [r for r in world.logs() if r["step"] == "error"]
+
+
+def test_failed_lone_1_confirmation_is_logged_against_the_customer():
+    world = World(ExtractedPayment(amount=15000, invoice_ref="INV-2234"), messenger=CustomerSendFailsAfterFirst())
+    world.customer_says("paid 15000 for INV-2234")
+
+    world.owner_says("1")
+
+    [failed] = [r for r in world.logs() if r["step"] == "customer_notify_failed"]
+    assert failed["customer_id"] == CUSTOMER
+
+
+def test_error_log_keeps_only_the_needed_twilio_fields():
+    world = World(extractor=BrokenExtractor())
+
+    world.customer_says(
+        "paid 15000", ProfileName="Rajesh", AccountSid="AC123", WaId="919811111111", MediaUrl0="https://x/y"
+    )
+
+    [error] = [r for r in world.logs() if r["step"] == "error"]
+    assert error["extracted_fields"]["form"] == {
+        "Body": "paid 15000",
+        "From": f"whatsapp:{CUSTOMER}",
+        "NumMedia": "0",
+    }
+
+
+def test_unparseable_sender_is_logged_as_an_error_and_gets_no_reply():
+    world = World()
+
+    assert_empty_twiml(world.post_twilio({"From": "whatsapp:garbage", "Body": "paid 15000", "ProfileName": "X"}))
+
+    assert world.messenger.sent == []
+    [error] = world.logs()
+    assert error["step"] == "error"
+    assert error["customer_id"] is None
+    assert "garbage" in error["extracted_fields"]["error"]
+    assert error["extracted_fields"]["form"] == {"Body": "paid 15000", "From": "whatsapp:garbage", "NumMedia": "0"}
+
+
+def test_owner_reply_is_recognised_whatever_the_owner_phone_formatting():
+    world = World(ExtractedPayment(amount=15000, invoice_ref="INV-2234"), owner_phone="+91 98000-00000")
+    world.customer_says("paid 15000 for INV-2234")
+
+    world.owner_says("1")
+
+    assert world.invoice().status == InvoiceStatus.PAID
 
 
 # --- statements ------------------------------------------------------------------------------------------------------
