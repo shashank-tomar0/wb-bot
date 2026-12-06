@@ -287,3 +287,63 @@ def test_notice_query_with_unknown_result_shows_no_notice():
     page = w.page("/approvals?approval=apr_1&result=you_have_been_hacked")
 
     assert "you_have_been_hacked" not in page
+
+
+def _with_customer_phone(w: World, approval_id: str) -> None:
+    record = w.store.get_approval(approval_id)
+    w.store.approvals[approval_id] = record.model_copy(update={"customer_phone": "+919811111111"})
+
+
+def _raise(*args, **kwargs):
+    raise RuntimeError("twilio down")
+
+
+def test_approve_when_the_customer_cannot_be_notified_logs_it_and_says_so():
+    w = World()
+    approval_id = w.upload_statement()
+    _with_customer_phone(w, approval_id)
+    w.messenger.send_text = _raise
+
+    response = w.choose(approval_id, "approve")
+
+    assert response.status_code == 303
+    assert w.store.get_invoice(BIZ, "INV-2234").status == InvoiceStatus.PAID
+    approval = w.store.get_approval(approval_id)
+    record = w.store.logs(BIZ)[-1]
+    assert record.step == "customer_notify_failed"
+    assert (record.customer_id, record.approver) == ("+919811111111", OWNER)
+    assert (record.rule_applied, record.rule_reason) == (approval.decision.rule_applied, approval.decision.reason)
+    assert record.approval_status == ApprovalStatus.APPROVED
+    assert "RuntimeError: twilio down" in record.extracted_fields["error"]
+    assert "Payment recorded; the customer could not be notified" in w.page(response.headers["location"])
+
+
+def test_approve_that_fails_otherwise_logs_an_error_and_redirects_with_a_generic_notice():
+    w = World()
+    approval_id = w.upload_statement()
+    w.store.apply_payment = _raise
+
+    response = w.choose(approval_id, "approve")
+
+    assert response.status_code == 303
+    record = w.store.logs(BIZ)[-1]
+    assert record.step == "error"
+    assert "RuntimeError: twilio down" in record.extracted_fields["error"]
+    page = w.page(response.headers["location"])
+    assert f"Something went wrong with {approval_id}" in page
+    assert "twilio down" not in page
+
+
+def test_owner_inbox_hides_prompts_for_approvals_that_are_no_longer_pending():
+    w = World()
+    answered = w.upload_statement()
+    w.store.enqueue_outbound(BIZ, OWNER, f"Approve {answered}? Reply 1/2/3", "approval", answered)
+    w.store.enqueue_outbound(BIZ, OWNER, "Approve apr_999? Reply 1/2/3", "approval", "apr_999")
+    w.store.enqueue_outbound(BIZ, OWNER, "a plain note", "text")
+    w.choose(answered, "reject")
+
+    page = w.page()
+
+    assert f"Approve {answered}?" not in page
+    assert "Approve apr_999? Reply 1/2/3" in page
+    assert "a plain note" in page

@@ -4,8 +4,9 @@ message.
 In the default "twilio" mode the HTTP response is an empty TwiML document sent before any SIE work runs (a background
 task does that), so Twilio never times out and never sees a 500 to retry. In "twilio_trial" mode the account may only
 reply, so the message is processed before responding (in a worker thread, same error boundary) and the response is
-TwiML with one <Message> per message held in the outbox for the sender, oldest first. A duplicate MessageSid gets
-empty TwiML in both modes.
+TwiML with one <Message> per message held in the outbox for the sender, oldest first. If Twilio has hung up by the
+time the reply is ready, the messages stay held (they go out with the sender's next message) and the response is empty
+TwiML. A duplicate MessageSid gets empty TwiML in both modes.
 
 Failures are written to the audit log as step "error" and the customer gets the "we are checking, will confirm
 shortly" text in their language. A confirmation that cannot reach the customer after the owner approved is logged as
@@ -43,6 +44,8 @@ UPI_REF_ONLY = re.compile(
 )
 # The only Twilio form fields an error record keeps.
 LOGGED_FIELDS = ("Body", "From", "NumMedia", "MediaContentType0", "MessageSid")
+# Control characters XML 1.0 forbids even when escaped; one in a <Message> would make the whole TwiML unparseable.
+XML_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
 def twilio_router(pipeline: Pipeline, settings: Settings) -> APIRouter:
@@ -79,6 +82,9 @@ def twilio_router(pipeline: Pipeline, settings: Settings) -> APIRouter:
             return Response(TWIML, media_type="application/xml")
         # SIE calls block; a worker thread keeps the event loop serving other requests meanwhile.
         await run_in_threadpool(handle, params)
+        if await request.is_disconnected():
+            # Nobody would receive the TwiML; taking the messages now would lose them.
+            return Response(TWIML, media_type="application/xml")
         return Response(await run_in_threadpool(held_replies, params), media_type="application/xml")
 
     def held_replies(params: dict[str, str]) -> str:
@@ -90,7 +96,7 @@ def twilio_router(pipeline: Pipeline, settings: Settings) -> APIRouter:
             return TWIML
         if not bodies:
             return TWIML
-        messages = "".join(f"<Message>{escape(body)}</Message>" for body in bodies)
+        messages = "".join(f"<Message>{escape(XML_INVALID.sub('', body))}</Message>" for body in bodies)
         return f'<?xml version="1.0" encoding="UTF-8"?><Response>{messages}</Response>'
 
     def handle(params: dict[str, str]) -> None:
