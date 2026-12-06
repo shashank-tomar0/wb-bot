@@ -1,0 +1,4 @@
+invoice_id,customer_name,customer_phone,amount_due,due_date,credit_term_days
+INV-2234,Rajesh Traders,+919876543210,15000,2026-11-20,30
+INV-2235,Sharma & Sons,,"1,50,000",05/12/2026,45
+INV-2236,Gupta Kirana,+919812345678,2499.50,2026-12-31,15
