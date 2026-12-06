@@ -70,6 +70,8 @@ class FakeStore:
         self.invoices: dict[tuple[str, str], Invoice] = {}
         self.approvals: dict[str, dict] = {}
         self.log: list[LogRecord] = []
+        self.seen: set[str] = set()
+        self.credits: dict[tuple[str, str], ExtractedPayment] = {}
         self._ids = itertools.count(1)
 
     def get_rules(self, business_id):
@@ -115,6 +117,20 @@ class FakeStore:
         return [
             a for a in self.approvals.values() if a.business_id == business_id and a.status == ApprovalStatus.PENDING
         ]
+
+    def mark_inbound_seen(self, message_sid):
+        if message_sid in self.seen:
+            return False
+        self.seen.add(message_sid)
+        return True
+
+    def save_statement_credits(self, business_id, credits):
+        for c in credits:
+            if c.upi_ref:
+                self.credits[(business_id, c.upi_ref)] = c
+
+    def find_statement_credit(self, business_id, upi_ref):
+        return self.credits.get((business_id, upi_ref))
 
     def append_log(self, record):
         self.log.append(record)
