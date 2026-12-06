@@ -154,6 +154,30 @@ def test_empty_invoice_list_has_no_match():
     assert not result.confident
 
 
+@pytest.mark.parametrize("raw_text", ["", "   "])
+def test_payment_with_no_fields_and_no_text_makes_no_sie_call_and_has_no_match(raw_text):
+    invoices = [invoice("INV-1", "Sharma Traders")]
+
+    result = matcher(ExplodingClient()).match(ExtractedPayment(raw_text=raw_text), invoices, RULES)
+
+    assert result.best is None
+    assert result.candidates == []
+    assert not result.confident
+
+
+def test_payment_with_only_raw_text_uses_it_as_the_query():
+    invoices = [invoice("INV-1", "Sharma Traders"), invoice("INV-2", "Gupta Stores")]
+    client = StubClient(vectors={"Sharma": [1.0, 0.0], "Gupta": [0.0, 1.0]}, scores={"INV-1": 0.9, "INV-2": 0.1})
+    queries = []
+    original = client.score
+    client.score = lambda model, query, items, **kw: queries.append(query["text"]) or original(model, query, items)
+
+    result = matcher(client).match(ExtractedPayment(raw_text="paisa bhej diya Sharma ji"), invoices, RULES)
+
+    assert queries == ["paisa bhej diya Sharma ji"]
+    assert result.best.invoice_id == "INV-1"
+
+
 @pytest.mark.live
 @pytest.mark.skipif(not get_settings().sie_api_key, reason="SIE_API_KEY not set")
 def test_live_matcher_picks_the_named_customer():
@@ -172,3 +196,19 @@ def test_live_matcher_picks_the_named_customer():
     assert result.best.invoice_id == "INV-2002"
     assert all(0.0 <= c.score <= 1.0 for c in result.candidates)
     assert result.confident
+
+
+@pytest.mark.live
+@pytest.mark.skipif(not get_settings().sie_api_key, reason="SIE_API_KEY not set")
+def test_live_matcher_empty_query_asks_instead_of_erroring():
+    from app.sie.client import make_client
+
+    settings = get_settings()
+    live = SieMatcher(make_client(settings), settings.sie_embed_model, settings.sie_rerank_model)
+    invoices = [invoice("INV-2001", "Sharma Traders", 12000.0), invoice("INV-2002", "Gupta General Stores", 4500.0)]
+
+    result = live.match(ExtractedPayment(raw_text=""), invoices, RULES)
+
+    assert result.best is None
+    assert result.candidates == []
+    assert not result.confident
