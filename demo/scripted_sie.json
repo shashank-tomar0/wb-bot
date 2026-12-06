@@ -1,0 +1,43 @@
+{
+  "label": "offline: scripted SIE outputs",
+  "about": "Hand-written stand-ins for SIE responses, used by demo/run_demo.py --offline. None of this is model output. extract: entity spans per case (start/end are computed from the text). transcript: what speech-to-text returns for the voice note. score: reranker scores per invoice; invoices not listed get default_score. encode: the stand-in returns one-hot invoice vectors and a query vector built from the scores, so the encode shortlist follows the same numbers.",
+  "default_score": 0.02,
+  "cases": {
+    "1": {
+      "extract": [
+        {"text": "15000 रुपये", "label": "amount", "score": 0.93},
+        {"text": "बिल 2234", "label": "invoice number", "score": 0.88}
+      ],
+      "score": {}
+    },
+    "2": {
+      "transcript": "Haan ji, Gupta Kirana se bol raha hoon. Aaj 8,500 bhej diya hai UPI se, check kar lijiye.",
+      "extract": [
+        {"text": "8,500", "label": "amount", "score": 0.9},
+        {"text": "Gupta Kirana", "label": "payer name", "score": 0.86}
+      ],
+      "score": {"INV-2241": 0.91, "INV-2238": 0.34}
+    },
+    "3": {
+      "extract": [
+        {"text": "412345678901", "label": "UPI reference", "score": 0.95}
+      ],
+      "score": {"INV-2250": 0.88, "INV-2255": 0.11}
+    },
+    "4": {
+      "extract": [
+        {"text": "20000", "label": "amount", "score": 0.91},
+        {"text": "Sharma", "label": "payer name", "score": 0.74}
+      ],
+      "score": {"INV-2255": 0.71, "INV-2256": 0.69}
+    },
+    "5": {
+      "extract": [
+        {"text": "5000", "label": "amount", "score": 0.92},
+        {"text": "INV-2262", "label": "invoice number", "score": 0.95},
+        {"text": "Bansal Agencies", "label": "payer name", "score": 0.89}
+      ],
+      "score": {}
+    }
+  }
+}
