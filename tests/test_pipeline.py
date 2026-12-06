@@ -252,9 +252,9 @@ def upi_world(customer_payment: ExtractedPayment) -> tuple[World, RecordingDecid
     return w, decider
 
 
-def customer_approval(w: World):
-    [record] = [a for a in w.store.pending_approvals(BIZ) if a.customer_phone == CUSTOMER]
-    return record
+def customer_extract(w: World) -> dict:
+    [record] = [r for r in w.store.logs(BIZ) if r.step == "extract" and r.customer_id == CUSTOMER]
+    return record.extracted_fields
 
 
 def test_demo_case3_english_upi_ref_is_matched_against_statement_csv_row():
@@ -266,16 +266,13 @@ def test_demo_case3_english_upi_ref_is_matched_against_statement_csv_row():
     used = decider.payments[-1]
     assert (used.amount, used.payer_name, used.upi_ref) == (15000, "RAJESH TRADERS", "412345678901")
     assert w.texts_to(CUSTOMER) == ["[en] checking"]
-    record = customer_approval(w)
-    assert record.status == ApprovalStatus.PENDING
-    assert record.match_confidence == 0.93
-    credit = record.extracted_fields["statement_credit"]
+    credit = customer_extract(w)["statement_credit"]
     assert credit["amount"] == 15000
     assert credit["row"]["raw_text"] == "UPI/412345678901/RAJESH TRADERS"
     assert_untouched(w)
 
 
-def test_upi_ref_amount_conflicting_with_statement_uses_bank_amount_and_records_both():
+def test_upi_ref_amount_conflicting_with_statement_keeps_customer_amount_and_passes_bank_amount_to_rules():
     w, decider = upi_world(
         ExtractedPayment(amount=10000, upi_ref="412345678901", payer_name="Rajesh T", language=Language.ENGLISH)
     )
@@ -284,12 +281,22 @@ def test_upi_ref_amount_conflicting_with_statement_uses_bank_amount_and_records_
     w.customer_says("Paid 10000 via UPI ref 412345678901", input_type=InputType.UPI_REF)
 
     used = decider.payments[-1]
-    assert (used.amount, used.payer_name) == (15000, "Rajesh T")
-    fields = customer_approval(w).extracted_fields
+    assert (used.amount, used.statement_amount, used.payer_name) == (10000, 15000, "Rajesh T")
+    fields = customer_extract(w)
+    assert (fields["amount"], fields["statement_amount"]) == (10000, 15000)
     assert fields["statement_credit"]["amount"] == 15000
-    assert fields["customer_amount"] == 10000
     assert "10000" in fields["statement_mismatch"] and "15000" in fields["statement_mismatch"]
     assert_untouched(w)
+
+
+def test_upi_ref_without_customer_amount_takes_the_bank_amount():
+    w, decider = upi_world(ExtractedPayment(upi_ref="412345678901", language=Language.ENGLISH))
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+
+    w.customer_says("UPI ref 412345678901", input_type=InputType.UPI_REF)
+
+    used = decider.payments[-1]
+    assert (used.amount, used.statement_amount) == (15000, 15000)
 
 
 def test_upi_ref_missing_from_statements_proceeds_with_customer_values():
@@ -298,10 +305,161 @@ def test_upi_ref_missing_from_statements_proceeds_with_customer_values():
 
     w.customer_says("UPI ref 999999999999", input_type=InputType.UPI_REF)
 
-    assert decider.payments[-1].amount == 15000
-    fields = customer_approval(w).extracted_fields
+    assert (decider.payments[-1].amount, decider.payments[-1].statement_amount) == (15000, None)
+    fields = customer_extract(w)
     assert fields["statement_credit"] is None
     assert "statement_mismatch" not in fields
+
+
+# --- one bank credit, one approval ---------------------------------------------------------------------------------
+
+
+def pending_ids(w: World) -> list[str]:
+    return [a.approval_id for a in w.store.pending_approvals(BIZ)]
+
+
+def test_every_approval_carries_the_payment_ref():
+    w = World(MARK_PAID, payment=ExtractedPayment(amount=15000, upi_ref="412345678901", language=Language.ENGLISH))
+    w.customer_says("UPI ref 412345678901", input_type=InputType.UPI_REF)
+    w.pipeline.handle_statement(BIZ, [ExtractedPayment(amount=8000, upi_ref="555555555555")])
+
+    refs = [w.store.get_approval(a).payment_ref for a in pending_ids(w)]
+
+    assert refs == ["412345678901", "555555555555"]
+
+
+def test_approval_without_upi_ref_has_no_payment_ref():
+    w = World(MARK_PAID)
+    w.customer_says()
+
+    assert w.store.get_approval(w.only_approval_id()).payment_ref is None
+
+
+def test_customer_ref_for_a_credit_already_pending_creates_no_second_approval():
+    w = World(MARK_PAID, payment=ExtractedPayment(upi_ref="412345678901", language=Language.ENGLISH))
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+    [statement_approval] = pending_ids(w)
+
+    w.customer_says("UPI ref 412345678901", input_type=InputType.UPI_REF)
+
+    assert pending_ids(w) == [statement_approval]
+    assert len(w.approval_requests()) == 1
+    assert w.texts_to(CUSTOMER) == ["[en] checking"]
+    duplicate = next(r for r in w.store.logs(BIZ) if r.step == "duplicate_payment_ref")
+    assert duplicate.customer_id == CUSTOMER
+    assert duplicate.approval_status == ApprovalStatus.PENDING
+    assert duplicate.extracted_fields["existing_approval_id"] == statement_approval
+    assert "approval_requested" not in [r.step for r in w.store.logs(BIZ) if r.customer_id == CUSTOMER]
+
+
+def test_statement_reupload_creates_no_second_approval():
+    w = World(MARK_PAID)
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+    [first] = pending_ids(w)
+
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+
+    assert pending_ids(w) == [first]
+    assert len(w.approval_requests()) == 1
+    assert w.steps()[-1] == "duplicate_payment_ref"
+
+
+def test_same_ref_from_another_business_is_not_a_duplicate():
+    w = World(MARK_PAID)
+    w.store.save_rules(BusinessRules(business_id="biz_002", owner_phone="+919899999999"))
+    w.pipeline.handle_statement("biz_002", [BANK_ROW])
+
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+
+    assert len(pending_ids(w)) == 1
+    assert "duplicate_payment_ref" not in w.steps()
+
+
+def test_double_pay_from_statement_row_and_customer_ref_applies_the_credit_once():
+    """PR #19 review: statement row approval + customer UPI-ref approval, owner approves both."""
+    w = World(MARK_PAID, payment=ExtractedPayment(upi_ref="412345678901", language=Language.ENGLISH))
+    w.store.upsert_invoices(
+        BIZ,
+        [
+            Invoice(
+                invoice_id="INV-2236",
+                customer_name="Rajesh Traders",
+                customer_phone=CUSTOMER,
+                amount_due=15000,
+                due_date=date(2026, 11, 24),
+                credit_term_days=30,
+            )
+        ],
+    )
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+    [statement_approval] = pending_ids(w)
+    w.pipeline.handle_owner_reply(OWNER, statement_approval, ApprovalStatus.APPROVED)
+    w.pipeline.decider = FakeDecisionEngine(MARK_PAID.model_copy(update={"invoice_id": "INV-2236"}))
+    w.customer_says("UPI ref 412345678901", input_type=InputType.UPI_REF)
+    [customer_approval] = pending_ids(w)
+
+    w.pipeline.handle_owner_reply(OWNER, customer_approval, ApprovalStatus.APPROVED)
+
+    assert w.invoice("INV-2234").amount_paid == 15000
+    assert w.invoice("INV-2236").amount_paid == 0
+    rejected = w.store.get_approval(customer_approval)
+    assert (rejected.status, rejected.approver) == (ApprovalStatus.REJECTED, "system")
+    refused = w.store.logs(BIZ)[-1]
+    assert (refused.step, refused.approval_status, refused.approver) == (
+        "payment_ref_already_applied",
+        ApprovalStatus.REJECTED,
+        "system",
+    )
+    [notice] = w.texts_to(OWNER)
+    assert "412345678901" in notice and customer_approval in notice and "\n" not in notice
+    assert w.texts_to(CUSTOMER) == ["[en] checking"]
+
+
+def test_approved_ref_claims_the_credit_for_that_approval():
+    w = World(MARK_PAID)
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+    approval_id = w.only_approval_id()
+
+    w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+
+    assert w.store.claim_payment_ref(BIZ, "412345678901", "apr_other") is False
+    assert w.invoice().amount_paid == 15000
+
+
+def test_approving_a_decision_that_moves_no_money_does_not_claim_the_credit():
+    flag = Decision(
+        action=Action.FLAG_MISMATCH,
+        invoice_id="INV-2234",
+        amount=15000,
+        requires_approval=True,
+        rule_applied="statement_amount_conflict",
+        reason="customer 10000, bank 15000",
+    )
+    w = World(flag)
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+
+    w.pipeline.handle_owner_reply(OWNER, w.only_approval_id(), ApprovalStatus.APPROVED)
+
+    assert w.store.claim_payment_ref(BIZ, "412345678901", "apr_other") is True
+    assert_untouched(w)
+
+
+def test_rejected_or_timed_out_approval_does_not_claim_the_credit():
+    w = World(MARK_PAID)
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+    w.pipeline.handle_owner_reply(OWNER, w.only_approval_id(), ApprovalStatus.REJECTED)
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+    [second] = pending_ids(w)
+    w.clock.now = T0 + timedelta(minutes=61)
+    w.pipeline.handle_owner_reply(OWNER, second, ApprovalStatus.APPROVED)
+    w.clock.now = T0
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+    [third] = pending_ids(w)
+
+    w.pipeline.handle_owner_reply(OWNER, third, ApprovalStatus.APPROVED)
+
+    assert w.status(third) == ApprovalStatus.APPROVED
+    assert w.invoice().amount_paid == 15000
 
 
 def test_statement_credits_are_kept_even_when_the_row_is_not_matched():

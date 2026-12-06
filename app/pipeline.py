@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 
 from app.domain import (
@@ -129,6 +129,8 @@ class Pipeline:
             return
         self.expire_approvals(business_id)
 
+        if choice == ApprovalStatus.APPROVED and not self._claim(approval_id, trace):
+            return
         # resolve_approval is the only gate: it fails for double, late or concurrent replies.
         if not self.store.resolve_approval(approval_id, choice, sender):
             current = self.store.get_approval(approval_id)
@@ -162,7 +164,7 @@ class Pipeline:
                 self._log(_Trace.from_approval(approval), "approval_held", ApprovalStatus.TIMED_OUT)
 
     def _verify_against_statement(self, business_id: str, payment: ExtractedPayment) -> tuple[ExtractedPayment, dict]:
-        """The bank row's amount is authoritative; the customer's payer name is kept. Approval still gates."""
+        """Attach the bank amount as statement_amount; the rule engine decides on a conflict. Approval still gates."""
         if not payment.upi_ref:
             return payment, {}
         credit = self.store.find_statement_credit(business_id, payment.upi_ref)
@@ -174,13 +176,13 @@ class Pipeline:
             and credit.amount is not None
             and round(payment.amount, 2) != round(credit.amount, 2)
         ):
-            fields["customer_amount"] = payment.amount
             fields["statement_mismatch"] = (
                 f"Customer said {payment.amount:.2f}; bank credit {payment.upi_ref} shows {credit.amount:.2f}."
             )
         verified = payment.model_copy(
             update={
-                "amount": credit.amount if credit.amount is not None else payment.amount,
+                "amount": payment.amount if payment.amount is not None else credit.amount,
+                "statement_amount": credit.amount,
                 "payer_name": payment.payer_name or credit.payer_name,
             }
         )
@@ -214,6 +216,11 @@ class Pipeline:
         customer_phone: str | None,
         trace: _Trace,
     ) -> None:
+        existing = self._pending_for_ref(rules.business_id, payment.upi_ref)
+        if existing:
+            duplicate = replace(trace, extracted_fields=trace.extracted_fields | {"existing_approval_id": existing})
+            self._log(duplicate, "duplicate_payment_ref", ApprovalStatus.PENDING)
+            return
         pending = PendingApproval(
             decision=decision,
             customer_phone=customer_phone,
@@ -222,11 +229,41 @@ class Pipeline:
             extracted_fields=trace.extracted_fields,
             match_confidence=trace.match_confidence,
             requested_at=self.clock(),
+            payment_ref=payment.upi_ref,
         )
         approval_id = self.store.create_approval(rules.business_id, pending)
         prompt = self.replies.owner_approval_prompt(decision, payment, invoice)
         self.messenger.send_approval_request(rules.owner_phone, approval_id, prompt)
         self._log(trace, "approval_requested", ApprovalStatus.PENDING)
+
+    def _pending_for_ref(self, business_id: str, payment_ref: str | None) -> str | None:
+        if not payment_ref:
+            return None
+        return next(
+            (a.approval_id for a in self.store.pending_approvals(business_id) if a.payment_ref == payment_ref), None
+        )
+
+    def _claim(self, approval_id: str, trace: _Trace) -> bool:
+        """Bind the bank credit to this approval before money moves. A credit already applied elsewhere is refused."""
+        approval = self.store.get_approval(approval_id)
+        if (
+            approval is None
+            or approval.status != ApprovalStatus.PENDING
+            or not approval.payment_ref
+            or approval.decision.action not in MONEY_ACTIONS
+        ):
+            return True
+        if self.store.claim_payment_ref(approval.business_id, approval.payment_ref, approval_id):
+            return True
+        if self.store.resolve_approval(approval_id, ApprovalStatus.REJECTED, "system"):
+            self._log(trace, "payment_ref_already_applied", ApprovalStatus.REJECTED, approver="system")
+            owner = self._rules(approval.business_id).owner_phone
+            self.messenger.send_text(
+                owner,
+                f"Not applied: UPI ref {approval.payment_ref} is already applied to another approval, "
+                f"so {approval_id} was rejected.",
+            )
+        return False
 
     def _rules(self, business_id: str) -> BusinessRules:
         rules = self.store.get_rules(business_id)
