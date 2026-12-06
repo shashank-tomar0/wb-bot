@@ -1,15 +1,18 @@
+import inspect
 import sys
 import threading
 from datetime import UTC, date, datetime
 
 import pytest
 
+from app import ports
 from app.domain import (
     Action,
     ApprovalRecord,
     ApprovalStatus,
     BusinessRules,
     Decision,
+    ExtractedPayment,
     InputType,
     Invoice,
     InvoiceStatus,
@@ -275,3 +278,63 @@ def test_logs_round_trip_in_order_per_business(db_path):
     assert [r.step for r in got] == steps
     assert got[0] == log_record("biz_1", "extract")
     assert [r.step for r in SqliteStore(db_path).logs("biz_2")] == ["other"]
+
+
+def test_sqlite_store_has_every_port_method_with_matching_parameters():
+    for name, proto_fn in vars(ports.Store).items():
+        if name.startswith("_") or not callable(proto_fn):
+            continue
+        impl = getattr(SqliteStore, name, None)
+        assert impl is not None, f"SqliteStore missing {name}"
+        assert list(inspect.signature(impl).parameters) == list(inspect.signature(proto_fn).parameters), name
+
+
+def test_inbound_message_seen_once(db_path):
+    store = SqliteStore(db_path)
+    assert store.mark_inbound_seen("SM1") is True
+    assert store.mark_inbound_seen("SM1") is False
+    assert store.mark_inbound_seen("SM2") is True
+
+
+def test_inbound_seen_survives_reconnect(db_path):
+    assert SqliteStore(db_path).mark_inbound_seen("SM1") is True
+    assert SqliteStore(db_path).mark_inbound_seen("SM1") is False
+
+
+def credit(upi_ref: str | None, amount: float = 1000.0) -> ExtractedPayment:
+    return ExtractedPayment(
+        amount=amount,
+        upi_ref=upi_ref,
+        payer_name="RAMESH TRADERS",
+        paid_on=date(2024, 5, 2),
+        raw_text=f"UPI/{upi_ref}/RAMESH TRADERS",
+    )
+
+
+def test_statement_credit_round_trips_after_reconnect(db_path):
+    SqliteStore(db_path).save_statement_credits("biz_1", [credit("111111111111"), credit("222222222222", 500.0)])
+    store = SqliteStore(db_path)
+    assert store.find_statement_credit("biz_1", "111111111111") == credit("111111111111")
+    assert store.find_statement_credit("biz_1", "222222222222") == credit("222222222222", 500.0)
+
+
+def test_unknown_statement_credit_is_none(db_path):
+    SqliteStore(db_path).save_statement_credits("biz_1", [credit("111111111111")])
+    assert SqliteStore(db_path).find_statement_credit("biz_1", "999999999999") is None
+
+
+def test_resaving_statement_credit_replaces_it(db_path):
+    SqliteStore(db_path).save_statement_credits("biz_1", [credit("111111111111", 1000.0)])
+    SqliteStore(db_path).save_statement_credits("biz_1", [credit("111111111111", 750.0)])
+    assert SqliteStore(db_path).find_statement_credit("biz_1", "111111111111").amount == 750.0
+
+
+def test_statement_credits_of_another_business_never_leak(db_path):
+    SqliteStore(db_path).save_statement_credits("biz_2", [credit("111111111111")])
+    assert SqliteStore(db_path).find_statement_credit("biz_1", "111111111111") is None
+
+
+def test_statement_credit_without_upi_ref_is_skipped(db_path):
+    store = SqliteStore(db_path)
+    store.save_statement_credits("biz_1", [credit(None), credit("111111111111")])
+    assert store.find_statement_credit("biz_1", "111111111111") == credit("111111111111")
