@@ -1,0 +1,81 @@
+"""Seams between slices. Each Protocol has exactly one production adapter (one lane) and a fake in tests/fakes.py."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Protocol
+
+from app.domain import (
+    ApprovalStatus,
+    BusinessRules,
+    Decision,
+    ExtractedPayment,
+    Invoice,
+    Language,
+    LogRecord,
+    MatchResult,
+)
+
+
+class PaymentExtractor(Protocol):
+    """SIE `extract`: amount, invoice ref, UPI ref, payer, date, language from free text."""
+
+    def extract(self, text: str) -> ExtractedPayment: ...
+
+
+class Transcriber(Protocol):
+    """SIE speech-to-text for voice notes."""
+
+    def transcribe(self, audio: bytes, content_type: str) -> str: ...
+
+
+class InvoiceMatcher(Protocol):
+    """SIE `encode` + `score`: rank open invoices for an extracted payment."""
+
+    def match(self, payment: ExtractedPayment, open_invoices: list[Invoice], rules: BusinessRules) -> MatchResult: ...
+
+
+class Messenger(Protocol):
+    def send_text(self, to: str, body: str) -> str: ...
+
+    def send_approval_request(self, to: str, approval_id: str, body: str) -> str:
+        """Send Approve / Reject / Needs info quick-reply buttons. Returns provider message id."""
+        ...
+
+    def download_media(self, url: str) -> bytes: ...
+
+
+class Store(Protocol):
+    def get_rules(self, business_id: str) -> BusinessRules | None: ...
+    def save_rules(self, rules: BusinessRules) -> None: ...
+    def upsert_invoices(self, business_id: str, invoices: list[Invoice]) -> None: ...
+    def open_invoices(self, business_id: str) -> list[Invoice]: ...
+    def get_invoice(self, business_id: str, invoice_id: str) -> Invoice | None: ...
+    def apply_payment(self, business_id: str, invoice_id: str, amount: float) -> Invoice: ...
+    def create_approval(self, business_id: str, decision: Decision, customer_phone: str, language: str) -> str: ...
+    def get_approval(self, approval_id: str) -> dict | None: ...
+    def set_approval_status(self, approval_id: str, status: ApprovalStatus, approver: str) -> None: ...
+    def pending_approvals(self, business_id: str) -> list[dict]: ...
+    def append_log(self, record: LogRecord) -> None: ...
+    def logs(self, business_id: str) -> list[LogRecord]: ...
+
+
+class DecisionEngine(Protocol):
+    """Pure rule evaluation over the stored rules JSON. Production impl: app.rules.RuleEngine."""
+
+    def decide(
+        self,
+        payment: ExtractedPayment,
+        match: MatchResult,
+        invoice: Invoice | None,
+        rules: BusinessRules,
+        today: date,
+    ) -> Decision: ...
+
+
+class ReplyWriter(Protocol):
+    """Customer and owner message text in the customer's language. Production impl: app.replies.Replies."""
+
+    def customer_reply(self, decision: Decision, language: Language, invoice: Invoice | None) -> str: ...
+
+    def owner_approval_prompt(self, decision: Decision, payment: ExtractedPayment, invoice: Invoice | None) -> str: ...

@@ -1,0 +1,7 @@
+from sie_sdk import SIEClient
+
+from app.config import Settings
+
+
+def make_client(settings: Settings) -> SIEClient:
+    return SIEClient(settings.sie_base_url, api_key=settings.sie_api_key or None)

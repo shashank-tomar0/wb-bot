@@ -1,0 +1,26 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    sie_api_key: str = ""
+    sie_base_url: str = "https://api.superlinked.com"
+    sie_extract_model: str = "urchade/gliner_multi-v2.1"
+    sie_stt_model: str = "nvidia/parakeet-tdt-0.6b-v3"
+    sie_embed_model: str = "BAAI/bge-m3"
+    sie_rerank_model: str = "BAAI/bge-reranker-v2-m3"
+
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_whatsapp_from: str = "whatsapp:+14155238886"
+    twilio_approval_content_sid: str = ""
+    public_base_url: str = ""
+
+    business_id: str = "biz_001"
+    owner_phone: str = ""
+    database_path: str = "data/wb.sqlite3"
+
+
+def get_settings() -> Settings:
+    return Settings()
