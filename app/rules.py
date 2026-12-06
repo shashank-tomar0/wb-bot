@@ -38,7 +38,7 @@ class RuleEngine:
             score = f"{match.best.score:.2f}" if match.best else "none"
             return Decision(
                 action=Action.ASK_CLARIFICATION,
-                invoice_id=invoice.invoice_id,
+                invoice_id=None,  # never hand a guessed invoice downstream
                 amount=amount,
                 requires_approval=False,
                 rule_applied="low_confidence_ask",
@@ -47,9 +47,12 @@ class RuleEngine:
 
         balance = invoice.balance
         paid = round(amount, 2) if amount is not None else None
-        if paid is None or paid <= 0:
+        if paid is None:
             action, rule = Action.FLAG_MISMATCH, "missing_amount_mismatch"
-            reason = f"No usable payment amount for {invoice.invoice_id} (balance {balance:.2f})."
+            reason = f"No payment amount found for {invoice.invoice_id} (balance {balance:.2f})."
+        elif paid <= 0:
+            action, rule = Action.FLAG_MISMATCH, "non_positive_amount_mismatch"
+            reason = f"Paid amount {paid:.2f} is not positive for {invoice.invoice_id} (balance {balance:.2f})."
         elif paid == balance:
             action, rule = Action.MARK_PAID, "exact_match_close"
             reason = f"Paid {paid:.2f} equals balance {balance:.2f} on {invoice.invoice_id}."
@@ -70,5 +73,8 @@ class RuleEngine:
             requires_approval=True,
             rule_applied=rule,
             reason=reason,
-            reminder_tone=reminder_tone(invoice, rules.escalation_thresholds_days, today),
+            # A closed invoice has nothing left to chase.
+            reminder_tone=None
+            if action == Action.MARK_PAID
+            else reminder_tone(invoice, rules.escalation_thresholds_days, today),
         )

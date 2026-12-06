@@ -49,8 +49,8 @@ def decide(amount, inv=None, confident=True, rules=RULES):
         (0.01, invoice(), Action.MARK_PARTIAL, "partial_payment_hold"),
         (10000.01, invoice(), Action.FLAG_MISMATCH, "overpayment_mismatch"),
         (None, invoice(), Action.FLAG_MISMATCH, "missing_amount_mismatch"),
-        (0.0, invoice(), Action.FLAG_MISMATCH, "missing_amount_mismatch"),
-        (-50.0, invoice(), Action.FLAG_MISMATCH, "missing_amount_mismatch"),
+        (0.0, invoice(), Action.FLAG_MISMATCH, "non_positive_amount_mismatch"),
+        (-50.0, invoice(), Action.FLAG_MISMATCH, "non_positive_amount_mismatch"),
     ],
 )
 def test_confident_match_actions_all_require_approval(amount, inv, action, rule):
@@ -63,6 +63,7 @@ def test_confident_match_actions_all_require_approval(amount, inv, action, rule)
 def test_low_confidence_asks_customer_without_approval():
     d = decide(10000.0, confident=False)
     assert (d.action, d.rule_applied, d.requires_approval) == (Action.ASK_CLARIFICATION, "low_confidence_ask", False)
+    assert d.invoice_id is None
     assert d.reminder_tone is None
 
 
@@ -84,13 +85,29 @@ def test_exact_match_requires_approval_even_when_auto_confirm_enabled():
         (10000.0, invoice(), ["10000.00"]),
         (6000.0, invoice(), ["6000.00", "10000.00", "4000.00"]),
         (12000.0, invoice(), ["12000.00", "10000.00"]),
-        (500.0, None, []),
+        (-50.0, invoice(), ["-50.00", "10000.00"]),
     ],
 )
 def test_reason_names_the_numbers(amount, inv, numbers):
     d = decide(amount, inv)
     for n in numbers:
         assert n in d.reason
+
+
+def test_mark_paid_has_no_reminder_tone():
+    d = decide(10000.0, invoice(days_overdue=45))
+    assert d.action == Action.MARK_PAID
+    assert d.reminder_tone is None
+
+
+@pytest.mark.parametrize(
+    ("amount", "action"),
+    [(6000.0, Action.MARK_PARTIAL), (12000.0, Action.FLAG_MISMATCH), (None, Action.FLAG_MISMATCH)],
+)
+def test_partial_and_mismatch_keep_reminder_tone(amount, action):
+    d = decide(amount, invoice(days_overdue=45))
+    assert d.action == action
+    assert d.reminder_tone == Tone.FINAL
 
 
 @pytest.mark.parametrize(
