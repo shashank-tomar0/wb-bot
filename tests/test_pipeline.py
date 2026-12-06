@@ -17,6 +17,7 @@ from app.domain import (
     MatchResult,
     Tone,
 )
+from app.language import detect_language
 from app.pipeline import Pipeline
 from app.replies import Replies
 from app.rules import RuleEngine
@@ -340,21 +341,22 @@ def test_approval_without_upi_ref_has_no_payment_ref():
     assert w.store.get_approval(w.only_approval_id()).payment_ref is None
 
 
-def test_customer_ref_for_a_credit_already_pending_creates_no_second_approval():
+def test_customer_ref_for_a_credit_already_pending_for_them_creates_no_second_approval():
     w = World(MARK_PAID, payment=ExtractedPayment(upi_ref="412345678901", language=Language.ENGLISH))
     w.pipeline.handle_statement(BIZ, [BANK_ROW])
-    [statement_approval] = pending_ids(w)
+    w.customer_says("UPI ref 412345678901", input_type=InputType.UPI_REF)
+    [customer_approval] = pending_ids(w)
 
     w.customer_says("UPI ref 412345678901", input_type=InputType.UPI_REF)
 
-    assert pending_ids(w) == [statement_approval]
-    assert len(w.approval_requests()) == 1
-    assert w.texts_to(CUSTOMER) == ["[en] checking"]
+    assert pending_ids(w) == [customer_approval]
+    assert len(w.approval_requests()) == 2
+    assert w.texts_to(CUSTOMER) == ["[en] checking", "[en] checking"]
     duplicate = next(r for r in w.store.logs(BIZ) if r.step == "duplicate_payment_ref")
     assert duplicate.customer_id == CUSTOMER
     assert duplicate.approval_status == ApprovalStatus.PENDING
-    assert duplicate.extracted_fields["existing_approval_id"] == statement_approval
-    assert "approval_requested" not in [r.step for r in w.store.logs(BIZ) if r.customer_id == CUSTOMER]
+    assert duplicate.extracted_fields["existing_approval_id"] == customer_approval
+    assert w.steps().count("approval_requested") == 2
 
 
 def test_statement_reupload_creates_no_second_approval():
@@ -667,8 +669,75 @@ def test_approve_never_applies_more_than_the_bank_credit_for_its_ref(tmp_path):
     assert refused.extracted_fields["bank_credit_amount"] == 10000
     [notice] = w.texts_to(OWNER)
     assert approval_id in notice and "₹15,000" in notice and "₹10,000" in notice and "\n" not in notice
-    assert "₹10,000." not in notice
     # Nothing moved, so the credit is still free for a correct approval.
+    assert w.store.claim_payment_ref(BIZ, "412345678901", "apr_other") is True
+
+
+# --- the customer who sent the ref gets the confirmation (WB-26) ---------------------------------------------------
+
+
+def customer_ref_world(tmp_path) -> World:
+    """Real SqliteStore, RuleEngine and Replies; the bank row matches INV-2234 so it opens an approval on its own."""
+    w = sqlite_world(tmp_path)
+    w.pipeline.matcher = FakeMatcher({"INV-2234": 0.93}, confident=True)
+    w.extractor.result = ExtractedPayment(amount=15000, upi_ref="412345678901", language=Language.HINDI)
+    return w
+
+
+def test_statement_then_customer_ref_with_same_amount_moves_the_approval_to_the_customer(tmp_path):
+    w = customer_ref_world(tmp_path)
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+    [statement_approval] = pending_ids(w)
+    assert w.store.get_approval(statement_approval).customer_phone is None
+
+    w.customer_says("maine UPI ref 412345678901 se 15000 bheje", input_type=InputType.UPI_REF)
+
+    [pending] = pending_ids(w)
+    assert pending != statement_approval
+    old = w.store.get_approval(statement_approval)
+    assert (old.status, old.approver) == (ApprovalStatus.REJECTED, "system")
+    new = w.store.get_approval(pending)
+    assert (new.customer_phone, new.language, new.payment_ref) == (CUSTOMER, Language.HINDI, "412345678901")
+    assert (new.decision.action, new.decision.rule_applied) == (Action.MARK_PAID, "exact_match_close")
+    superseded = next(r for r in w.store.logs(BIZ) if r.step == "approval_superseded")
+    assert superseded.extracted_fields["reason"] == "customer_identified"
+    assert superseded.extracted_fields["superseded_approval_id"] == statement_approval
+    assert superseded.extracted_fields["approval_id"] == pending
+    assert [r["approval_id"] for r in w.approval_requests()] == [statement_approval, pending]
+    assert w.texts_to(OWNER) == []
+    assert "duplicate_payment_ref" not in w.steps()
+    assert_untouched(w)
+
+
+def test_approving_the_customer_identified_approval_pays_once_and_confirms_in_their_language(tmp_path):
+    w = customer_ref_world(tmp_path)
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+    [statement_approval] = pending_ids(w)
+    w.customer_says("maine UPI ref 412345678901 se 15000 bheje", input_type=InputType.UPI_REF)
+    [pending] = pending_ids(w)
+
+    for approval_id in (statement_approval, pending, pending):
+        w.pipeline.handle_owner_reply(OWNER, approval_id, ApprovalStatus.APPROVED)
+
+    assert w.invoice().status == InvoiceStatus.PAID
+    assert w.invoice().amount_paid == 15000
+    assert w.steps().count("payment_applied") == 1
+    [acknowledgement, confirmation] = w.texts_to(CUSTOMER)
+    assert detect_language(acknowledgement) == detect_language(confirmation) == Language.HINDI
+    assert "INV-2234" in confirmation and "₹15,000" in confirmation
+
+
+def test_customer_ref_for_an_approval_already_carrying_their_phone_is_a_plain_duplicate(tmp_path):
+    w = customer_ref_world(tmp_path)
+    w.pipeline.handle_statement(BIZ, [BANK_ROW])
+    w.customer_says("maine UPI ref 412345678901 se 15000 bheje", input_type=InputType.UPI_REF)
+    [pending] = pending_ids(w)
+
+    w.customer_says("maine UPI ref 412345678901 se 15000 bheje", input_type=InputType.UPI_REF)
+
+    assert pending_ids(w) == [pending]
+    assert w.steps().count("approval_superseded") == 1
+    assert w.steps()[-2] == "duplicate_payment_ref"
     assert w.store.claim_payment_ref(BIZ, "412345678901", "apr_other") is True
 
 

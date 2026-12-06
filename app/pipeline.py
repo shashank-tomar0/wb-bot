@@ -268,8 +268,8 @@ class Pipeline:
         customer_phone: str | None,
         trace: _Trace,
     ) -> bool:
-        """Replace a pending approval for the same credit when the new input brings a different amount or the bank
-        amount. Returns False (plain duplicate) when the merged evidence adds nothing the pending approval lacks."""
+        """Replace a pending approval for the same credit when the new input brings a different amount, the bank
+        amount, or the customer behind a statement-row approval. Returns False (plain duplicate) otherwise."""
         old_payment = ExtractedPayment.model_validate(old.extracted_fields)
         old_customer, old_bank = _evidence(old_payment, old.input_type)
         new_customer, new_bank = _evidence(payment, trace.input_type)
@@ -278,7 +278,9 @@ class Pipeline:
         customer = new_customer if new_customer is not None else old_customer
         bank = new_bank if new_bank is not None else old_bank
         adds_evidence = (_money(customer), _money(bank)) != (_money(old_customer), _money(old_bank))
-        if not (different_amount or brings_bank) or not adds_evidence:
+        new_amounts = (different_amount or brings_bank) and adds_evidence
+        identifies_customer = customer_phone is not None and old.customer_phone is None
+        if not (new_amounts or identifies_customer):
             return False
 
         # The customer's message carries language, invoice ref and raw text; a statement row only fills gaps.
@@ -305,9 +307,12 @@ class Pipeline:
             return False  # the owner answered it meanwhile; the claim guards money if both get approved
 
         new_id = self._create_approval(rules, decision, merged, invoice, merged_trace.customer_id, merged_trace)
-        ids = {"superseded_approval_id": old.approval_id, "approval_id": new_id}
+        reason = "amount_evidence" if new_amounts else "customer_identified"
+        ids = {"superseded_approval_id": old.approval_id, "approval_id": new_id, "reason": reason}
         superseded = replace(merged_trace, extracted_fields=merged_trace.extracted_fields | ids)
         self._log(superseded, "approval_superseded", ApprovalStatus.REJECTED, approver="system")
+        if not new_amounts:
+            return True  # same money, now with the customer to confirm to; the new prompt is notice enough
         why = (
             f"customer said {_inr(customer)}, bank statement shows {_inr(bank)}"
             if customer is not None and bank is not None and _money(customer) != _money(bank)
