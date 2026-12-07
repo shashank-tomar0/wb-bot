@@ -75,6 +75,7 @@ class FakeStore:
         self.credits: dict[tuple[str, str], ExtractedPayment] = {}
         self.claims: dict[tuple[str, str], str] = {}
         self.outbox: list[dict] = []
+        self.chats: list[dict] = []
         self._ids = itertools.count(1)
 
     def get_rules(self, business_id):
@@ -164,6 +165,25 @@ class FakeStore:
 
     def outbound(self, business_id, to=None):
         return [m for m in self.outbox if m["business_id"] == business_id and (to is None or m["to"] == to)]
+
+    def record_chat(self, business_id, phone, direction, body, kind="text"):
+        self.chats.append(
+            {
+                "business_id": business_id,
+                "phone": phone,
+                "direction": direction,
+                "body": body,
+                "kind": kind,
+                "created_at": None,
+            }
+        )
+
+    def chat(self, business_id, phone=None):
+        return [
+            {k: v for k, v in m.items() if k != "business_id"}
+            for m in self.chats
+            if m["business_id"] == business_id and (phone is None or m["phone"] == phone)
+        ]
 
     def append_log(self, record):
         self.log.append(record)
