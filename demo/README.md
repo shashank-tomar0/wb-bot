@@ -53,7 +53,8 @@ uv run python demo/run_demo.py --live
 The statement upload and the same seven cases go to SIE Serverless with the models named in `app/config.py`. Case 2 sends
 `tests/fixtures/hindi_tts_payment.ogg` to the speech-to-text model, so its transcript, and with it the extracted amount
 and match, depends on what the model hears. WhatsApp messages are still printed, not sent. Real models can score
-differently from the script, so a live run can exit 1 with `DIFF` lines that show what changed.
+differently from the script, so a live run can exit 1 with `DIFF` lines that show what changed. The live run on
+2026-12-07 passed all seven cases (`.prove-it/demo-live-2.txt`, lines 148-160; `.prove-it/` is kept out of git).
 
 ## Statement upload and one bank credit, one approval
 
@@ -87,15 +88,18 @@ The same upload from a shell:
 curl -H "X-Admin-Token: $ADMIN_TOKEN" -F file=@demo/data/statement.csv "$PUBLIC_BASE_URL/statements"
 ```
 
-## Real WhatsApp with the Twilio sandbox
+## Real WhatsApp
+
+For the live demo on a Twilio trial account (`WHATSAPP_MODE=twilio_poll`, replies on `/chat`), follow
+`docs/RUNBOOK.md`.
+
+The steps below are for `WHATSAPP_MODE=twilio` (the default), where the app sends replies and approval buttons through
+Twilio's REST API. The trial account used for this build rejects those sends (`ContentSid Required`), so this path is
+covered by tests with a fake Twilio client and has not been run end to end.
 
 1. In the Twilio console open Messaging > Try it out > Send a WhatsApp message. From each phone that will take part
    (the owner and any test customer), send `join <your-sandbox-code>` to the sandbox number `+1 415 523 8886`.
-   The code is shown on that page. Newer trial accounts get "Send WhatsApp to a verified number" instead: send
-   `join twilio-trial` to `+1 737 250 8034` (or scan the QR code), and set `TWILIO_WHATSAPP_FROM=whatsapp:+17372508034`.
-   That flow allows one active recipient at a time and you reconnect to switch, so the owner and the customer cannot
-   both receive messages in one session. The classic sandbox, where every joined phone receives, suits the demo
-   better.
+   The code is shown on that page.
 2. Fill in `.env` (see `.env.example`): `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `OWNER_PHONE` (the owner's
    WhatsApp number, e.g. `+919812345678`), `ADMIN_TOKEN` (any long random string), `SIE_API_KEY`.
 3. Create the owner approval template with Approve / Reject / Needs info buttons and put the printed `HX...` sid in
@@ -106,22 +110,22 @@ curl -H "X-Admin-Token: $ADMIN_TOKEN" -F file=@demo/data/statement.csv "$PUBLIC_
    ```
 
    Without it the owner gets a plain text prompt and replies `1 <ref>`, `2 <ref>` or `3 <ref>`.
-4. Start the app and a public tunnel in two terminals:
+4. Start a public tunnel and the app in two terminals:
 
    ```sh
-   uv run uvicorn app.main:app --port 8000
    cloudflared tunnel --url http://localhost:8000
+   uv run uvicorn app.main:app --port 8000
    ```
 
-   cloudflared prints a `https://<random>.trycloudflare.com` URL. Put it in `PUBLIC_BASE_URL` and restart uvicorn.
-   The webhook signature check uses this value, so a wrong `PUBLIC_BASE_URL` makes every webhook fail with 403. A
-   quick tunnel gets a new URL each time it starts.
+   cloudflared prints a `https://<random>.trycloudflare.com` URL. Put it in `PUBLIC_BASE_URL` before starting
+   uvicorn. The webhook signature check uses this value, so a wrong `PUBLIC_BASE_URL` makes every webhook fail with
+   403. A quick tunnel gets a new URL each time it starts.
 5. In the sandbox settings set "When a message comes in" to `<PUBLIC_BASE_URL>/twilio/whatsapp`, method POST.
 6. Open `<PUBLIC_BASE_URL>/onboarding?token=<ADMIN_TOKEN>`, save the rules and upload `demo/data/invoices.csv`.
    Optionally upload the statement with the `curl` command above. Its matched rows open owner approvals right away.
-7. Send the case messages from a customer phone, for example `नमस्ते, मैंने 15000 रुपये भेज दिए हैं, बिल 2234 का` or
-   `UPI ref 412345678901`, or record a voice note. Approve or reject from the owner phone. The audit log is at
-   `<PUBLIC_BASE_URL>/logs?token=<ADMIN_TOKEN>` and as JSON at `/logs.json`.
+7. Send the case messages from a customer phone (the script is in `docs/RUNBOOK.md`, step 7). Approve or reject from
+   the owner phone or on `<PUBLIC_BASE_URL>/approvals`. The audit log is at `<PUBLIC_BASE_URL>/logs` and as JSON at
+   `/logs.json`.
 
 The sandbox only delivers to numbers that joined it, and free-form replies only go out within 24 hours of that
 number's last message to the sandbox.
