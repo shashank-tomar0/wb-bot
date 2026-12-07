@@ -5,11 +5,8 @@ The owner or accounts person of a small Indian distributor, often on a phone bet
 projector at judging. They need to see what needs them, decide money questions safely, and trust what they decided.
 
 ## Direction
-Premium black and white finance tool: a black sidebar, and a black designs.here dither-wave band behind each page header that
-breaks into dots and dissolves into the near-white page, so the header and sidebar read as one black L. White cards with
-hairline edges and soft shadows float over the band's dissolving edge. Tabular numbers; Hindi uses a Noto Sans Devanagari
-fallback. Anything placed directly on the band must be white text or a light pill (filters, chips, the invoices count). Colour is reserved for meaning: Reject is red-outlined, warnings amber, errors red. Every page answers
-"what needs me now" first. Money actions use designs.here rim buttons, big and separated (Approve black, Reject white with red text, Needs info white) and always POST.
+Premium blue and white finance tool: a white sidebar with a blue active pill, and a deep blue designs.here dither-wave band behind each page header that breaks into dots and dissolves into the near-white page. White cards with hairline edges and soft blue-tinted shadows float over the band's dissolving edge. Tabular numbers; Hindi uses a Noto Sans Devanagari fallback. Anything placed directly on the band must be white text or a light pill (filters, chips, the invoices count). Colour is reserved for meaning: Reject is red-outlined, warnings amber, errors red. Every page answers
+"what needs me now" first. Money actions use designs.here rim buttons, big and separated (Approve blue, Reject white with red text, Needs info white) and always POST.
 
 ## Patterns used (from established products, adapted, not copied)
 - Side nav with sections + sticky top bar; phone: horizontal pill nav (banking/accounting apps: Razorpay, Stripe, Zoho Books).
