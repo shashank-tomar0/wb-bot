@@ -108,7 +108,7 @@ def test_approvals_page_lists_each_pending_approval_with_its_three_buttons():
     approval = w.store.get_approval(approval_id)
     assert approval.decision.rule_applied in page
     assert approval.decision.reason in page
-    assert "2026-11-25" in page
+    assert "25 Nov, 10:00 IST" in page  # requested time, same style as the rest of the app
     for choice in ("approve", "reject", "info"):
         assert f'action="/approvals/{approval_id}/{choice}"' in page
     assert page.count('method="post"') == 3
@@ -389,10 +389,14 @@ def test_approvals_page_is_a_decision_card_on_the_shell():
     assert "Bank statement row" in page
     assert "95%" in page  # match confidence
     assert "10:00 IST" in page
-    for choice, tone in (("approve", "wb-good"), ("reject", "wb-bad"), ("info", "wb-quiet")):
+    for choice, cls in (
+        ("approve", "dh-rim-button wb-big"),
+        ("reject", "dh-rim-button wb-big dh-rim-button--white wb-rim-bad"),
+        ("info", "dh-rim-button wb-big dh-rim-button--white"),
+    ):
         form = f'<form method="post" action="/approvals/{approval_id}/{choice}">'
         assert form in page
-        assert f'class="dh-button wb-big {tone}"' in page.split(form, 1)[1].split("</form>", 1)[0]
+        assert f'class="{cls}"' in page.split(form, 1)[1].split("</form>", 1)[0]
 
 
 def test_approvals_page_with_nothing_pending_shows_the_empty_state():
@@ -495,3 +499,93 @@ def test_logs_filter_with_no_matches_shows_an_empty_state_and_escapes_the_step()
 
     assert 'class="dh-empty"' in page
     assert "<b>x" not in page and "&lt;b&gt;x" in page
+
+
+def _card(w: World, decision: Decision, fields: dict, input_type: InputType = InputType.TEXT) -> str:
+    w.store.create_approval(
+        BIZ,
+        PendingApproval(
+            decision=decision,
+            customer_phone="+919811111111",
+            language=Language.ENGLISH,
+            input_type=input_type,
+            extracted_fields=fields,
+            match_confidence=0.99,
+            requested_at=T0,
+        ),
+    )
+    page = w.page()
+    return page.split('<article class="wb-card wb-decision"', 1)[1].split("</article>", 1)[0]
+
+
+def _stat(card: str, label: str) -> str:
+    return card.split(f'<span class="wb-stat-label">{label}</span>', 1)[1].split("</span>", 2)[0].rsplit(">", 1)[1]
+
+
+def test_mismatch_card_shows_what_the_customer_said_not_the_bank_amount():
+    w = World()
+    decision = Decision(
+        action=Action.FLAG_MISMATCH,
+        invoice_id="INV-2234",
+        amount=4000,
+        requires_approval=True,
+        rule_applied="statement_amount_conflict",
+        reason="Customer said 3500.00; bank statement shows 4000.00.",
+    )
+
+    card = _card(w, decision, {"amount": 3500, "statement_amount": 4000})
+
+    assert _stat(card, "Customer says") == "₹3,500"
+    assert _stat(card, "Bank statement shows") == "₹4,000"
+    assert "Approving records nothing" in card
+
+
+def test_paid_card_says_how_much_approve_records():
+    w = World()
+    decision = Decision(
+        action=Action.MARK_PAID,
+        invoice_id="INV-2234",
+        amount=15000,
+        requires_approval=True,
+        rule_applied="exact_match_close",
+        reason="Paid 15000.00 equals balance 15000.00 on INV-2234.",
+    )
+
+    card = _card(w, decision, {"amount": 15000})
+
+    assert _stat(card, "Customer says") == "₹15,000"
+    assert "Approving records ₹15,000 on INV-2234" in card
+
+
+def test_bank_row_card_labels_the_amount_as_the_bank_credit():
+    w = World()
+    decision = Decision(
+        action=Action.MARK_PARTIAL,
+        invoice_id="INV-2234",
+        amount=4000,
+        requires_approval=True,
+        rule_applied="partial_payment_hold",
+        reason="Paid 4000.00 of balance 15000.00.",
+    )
+
+    card = _card(w, decision, {"amount": 4000}, InputType.STATEMENT_ROW)
+
+    assert _stat(card, "Bank credit") == "₹4,000"
+    assert "Customer says" not in card
+    assert "Approving records ₹4,000 on INV-2234" in card
+
+
+def test_requested_time_uses_the_same_format_as_the_rest_of_the_app():
+    w = World()
+    decision = Decision(
+        action=Action.MARK_PAID,
+        invoice_id="INV-2234",
+        amount=15000,
+        requires_approval=True,
+        rule_applied="exact_match_close",
+        reason="r",
+    )
+
+    card = _card(w, decision, {"amount": 15000})
+
+    assert "25 Nov, 10:00 IST" in card

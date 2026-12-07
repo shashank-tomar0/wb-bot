@@ -1,0 +1,24 @@
+Traceback (most recent call last):
+  File "<stdin>", line 5, in <module>
+  File "/home/shashank-tomar/projects/wb-bot/.venv/lib/python3.14/site-packages/twilio/rest/api/v2010/account/message/__init__.py", line 875, in create
+    payload, _, _ = self._create(
+                    ~~~~~~~~~~~~^
+        to=to,
+        ^^^^^^
+    ...<24 lines>...
+        content_sid=content_sid,
+        ^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/home/shashank-tomar/projects/wb-bot/.venv/lib/python3.14/site-packages/twilio/rest/api/v2010/account/message/__init__.py", line 806, in _create
+    return self._version.create_with_response_info(
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        method="POST", uri=self._uri, data=data, headers=headers
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/home/shashank-tomar/projects/wb-bot/.venv/lib/python3.14/site-packages/twilio/base/version.py", line 867, in create_with_response_info
+    payload = self._parse_create(method, uri, response)
+  File "/home/shashank-tomar/projects/wb-bot/.venv/lib/python3.14/site-packages/twilio/base/version.py", line 778, in _parse_create
+    raise self.exception(method, uri, response, "Unable to create record")
+twilio.base.exceptions.TwilioRestException: HTTP 400 error: Unable to create record: ContentSid Required

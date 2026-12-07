@@ -34,7 +34,7 @@ Every step ──> LogRecord (spec 5.8 + step, rule_reason) ──> audit_log ta
 | `app/main.py` | `create_app`: picks the messenger by `WHATSAPP_MODE`, builds the `Pipeline`, one `InboundHandler` shared by the poller and `/chat`, starts the poller thread in the app lifespan, mounts every router |
 | `app/inbound.py` | `InboundHandler.handle(params)` takes Twilio form fields from any source. `claim` marks the MessageSid seen (`Store.mark_inbound_seen`); `process` records the inbound chat line, sends a message from the owner's number to `Pipeline.handle_owner_reply` and anything else to `Pipeline.handle_customer_message`. Failures become an `error` log record and a "we are checking" reply |
 | `app/api/webhook.py` | Twilio webhook. Checks the signature against `PUBLIC_BASE_URL`, then builds its own `InboundHandler` on the same pipeline. Mode `twilio` answers empty TwiML and processes in a background task. Mode `twilio_trial` processes first and answers with the sender's held outbox messages as TwiML |
-| `app/channels/twilio_poller.py` | `TwilioPoller.poll_once` lists messages sent to `TWILIO_WHATSAPP_FROM` since 10 minutes before start, skips outbound messages and `join <keyword>`, maps each to webhook form fields (media URLs included) and calls the handler. Every poll lists the whole window again; MessageSid dedupe makes that safe. `run` loops until stopped and logs failures as step `poll_error` |
+| `app/channels/twilio_poller.py` | `TwilioPoller.poll_once` lists messages sent to `TWILIO_WHATSAPP_FROM` since 10 minutes before start, skips outbound messages and `join <keyword>`, maps each to webhook form fields (media URLs included) and calls the handler. After a successful poll the window moves to 10 minutes before that poll; the overlap is safe because MessageSid is deduped. `run` loops until stopped; an outage is logged once as `poll_error` when it starts and once as `poll_recovered` (with `failed_polls`) when it ends |
 | `app/channels/twilio_messenger.py` | Mode `twilio`: REST sends, the approval template with Approve / Reject / Needs info buttons, owner reply parsing, media download |
 | `app/channels/outbox_messenger.py` | Mode `twilio_trial`: every outgoing message goes to the Store outbox (`enqueue_outbound`) until the webhook returns it |
 | `app/channels/chat_messenger.py` | Mode `twilio_poll`: every outgoing message becomes an "out" line in the Store chat log (`record_chat`). Voice notes uploaded on the web chat are kept in memory and served by `download_media` |
@@ -64,10 +64,10 @@ The webhook and `/chat` are mounted in every mode.
 
 | Step | Primitive | Default model (config) |
 |---|---|---|
-| amount / invoice / UPI ref / payer / date | `extract` | `SIE_EXTRACT_MODEL` (`fastino/gliner2-large-v1`; `urchade/gliner_multi-v2.1` missed spans live, `.prove-it/sie-extract-tuning.txt`) |
+| amount / invoice / UPI ref / payer / date | `extract` | `SIE_EXTRACT_MODEL` (`fastino/gliner2-large-v1`; `urchade/gliner_multi-v2.1` missed spans live, `docs/evidence/sie-extract-tuning.txt`) |
 | voice notes | `extract` (audio) | `SIE_STT_MODEL` (`openai/whisper-large-v3-turbo`; Parakeet has no Hindi) |
 | payer/narration vs invoice embedding | `encode` | `SIE_EMBED_MODEL` (`BAAI/bge-m3`) |
-| candidate rerank + confidence | `score` | `SIE_RERANK_MODEL` (`Qwen/Qwen3-Reranker-0.6B`; `BAAI/bge-reranker-v2-m3` is not on SIE Serverless, `.prove-it/sie-probe.txt`) |
+| candidate rerank + confidence | `score` | `SIE_RERANK_MODEL` (`Qwen/Qwen3-Reranker-0.6B`; `BAAI/bge-reranker-v2-m3` is not on SIE Serverless, `docs/evidence/sie-probe.txt`) |
 
 An invoice number that names an open invoice is matched directly with score 1.0, without `encode` or `score`.
 

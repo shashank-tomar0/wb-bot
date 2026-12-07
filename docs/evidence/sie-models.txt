@@ -1,0 +1,17 @@
+BAAI/bge-m3 | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+BAAI/bge-m3:multivector | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+BAAI/bge-m3:sparse | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+Ihor/gliner-biomed-large-v1.0 | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+Qwen/Qwen3-Reranker-0.6B | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+Qwen/Qwen3-Reranker-4B | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+Qwen/Qwen3-VL-Reranker-2B | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+fastino/GLiNER2.5-Decide | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+fastino/gliner2-base-v1 | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+fastino/gliner2-large-v1 | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+knowledgator/gliner-relex-large-v1.0 | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+lightonai/GTE-ModernColBERT-v1 | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+lightonai/GTE-ModernColBERT-v1:long_context | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+openai/whisper-large-v3-turbo | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+tencent/R3-rerank-0.6b | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+urchade/gliner_multi-v2.1 | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}
+urchade/gliner_multi_pii-v1 | {'lora_adapters': None, 'profile_lora_adapters': None, 'grammar': None, 'streaming': None, 'tools': None, 'code': False, 'sql': False, 'guard': False, 'reasoning': None}

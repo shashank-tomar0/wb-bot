@@ -1,0 +1,7 @@
+'maine 15000 bhej diya for invoice 2234'                     amt=15000.0 inv=INV-2234 upi=None payer=None lang=hinglish src=['sie']
+'मैंने बिल 2234 के लिए 15000 रुपये भेज दिए'                  amt=15000.0 inv=INV-2234 upi=None payer=None lang=hi src=['fallback', 'sie']
+'Paid Rs 12,000 via UPI ref 412345678901 for INV-2250'       amt=12000.0 inv=INV-2250 upi=412345678901 payer=None lang=en src=['sie']
+'Rajesh ne 8000 bheja'                                       amt=8000.0 inv=None upi=None payer=Rajesh lang=hinglish src=['sie']
+'bhai 20k transfer kar diye, Sharma Traders'                 amt=20000.0 inv=None upi=None payer=Sharma Traders lang=hinglish src=['sie']
+'1.5 lakh bhej diye INV-2262 ke liye'                        amt=150000.0 inv=INV-2262 upi=None payer=None lang=hinglish src=['sie']
+'UPI ref 412345678901'                                       amt=None inv=None upi=412345678901 payer=None lang=en src=['sie']
