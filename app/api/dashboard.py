@@ -262,6 +262,18 @@ def _input(input_type, language) -> str:
     return " · ".join(p for p in parts if p)
 
 
+def _sibling_warning(invoice_id: str | None, siblings: list[ApprovalRecord]) -> str:
+    if not siblings:
+        return ""
+    amounts = ", ".join(_money(o.decision.amount) for o in siblings if isinstance(o.decision.amount, int | float))
+    n = len(siblings)
+    text = (
+        f"{n} other pending approval{'s are' if n > 1 else ' is'} for {invoice_id} ({amounts}). "
+        "Approving more than one records each amount; check the bank statement first."
+    )
+    return notice(text, "warn")
+
+
 def _stat(label: str, value: str) -> str:
     return (
         f'<div class="wb-stat"><span class="wb-stat-label">{esc(label)}</span>'
@@ -275,7 +287,8 @@ def _ist_short(ts) -> str:
     return local.strftime("%d %b, %H:%M IST")
 
 
-def _approval_card(a: ApprovalRecord, invoice: Invoice | None) -> str:
+def _approval_card(a: ApprovalRecord, invoice: Invoice | None, siblings: list[ApprovalRecord] = ()) -> str:
+    """`siblings` are the other pending approvals for the same invoice: approving more than one records each of them."""
     d = a.decision
     fields = a.extracted_fields or {}
     from_bank = a.input_type == InputType.STATEMENT_ROW
@@ -312,7 +325,7 @@ def _approval_card(a: ApprovalRecord, invoice: Invoice | None) -> str:
         f'<article class="wb-card wb-decision" aria-label="Approval {esc(a.approval_id)}">'
         f'<div class="wb-card-head"><div><h2>{esc(customer)}</h2><p class="wb-faint" style="margin:2px 0 0">'
         f"{esc(head_sub)}</p></div>{badge(label, tone)}</div>"
-        f'<div class="wb-amounts">{"".join(amounts)}</div>'
+        f'<div class="wb-amounts">{"".join(amounts)}</div>{_sibling_warning(d.invoice_id, siblings)}'
         f'<dl class="wb-kv">{dl}</dl><div class="wb-btn-row">{buttons}</div></article>'
     )
 
@@ -320,7 +333,15 @@ def _approval_card(a: ApprovalRecord, invoice: Invoice | None) -> str:
 def _approvals_page(
     pending: list[ApprovalRecord], invoices: dict[str, Invoice | None], inbox: list[dict], message: str
 ) -> str:
-    cards = "".join(_approval_card(a, invoices.get(a.approval_id)) for a in pending) or empty(
+    by_invoice: dict[str, list[ApprovalRecord]] = {}
+    for a in pending:
+        if a.decision.invoice_id:
+            by_invoice.setdefault(a.decision.invoice_id, []).append(a)
+
+    def siblings(a: ApprovalRecord) -> list[ApprovalRecord]:
+        return [o for o in by_invoice.get(a.decision.invoice_id or "", []) if o.approval_id != a.approval_id]
+
+    cards = "".join(_approval_card(a, invoices.get(a.approval_id), siblings(a)) for a in pending) or empty(
         "Nothing waiting for you",
         "When a payment needs your yes or no (a bank credit, a big amount, a mismatch), it shows up here as a card.",
     )

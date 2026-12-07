@@ -589,3 +589,58 @@ def test_requested_time_uses_the_same_format_as_the_rest_of_the_app():
     card = _card(w, decision, {"amount": 15000})
 
     assert "25 Nov, 10:00 IST" in card
+
+
+def test_two_pending_approvals_on_one_invoice_warn_on_both_cards():
+    w = World()
+    partial = dict(
+        action=Action.MARK_PARTIAL,
+        invoice_id="INV-2234",
+        requires_approval=True,
+        rule_applied="partial_payment_hold",
+        reason="r",
+    )
+    for amount in (4000, 3500):
+        w.store.create_approval(
+            BIZ,
+            PendingApproval(
+                decision=Decision(amount=amount, **partial),
+                customer_phone="+919811111111",
+                language=Language.ENGLISH,
+                input_type=InputType.TEXT,
+                extracted_fields={"amount": amount},
+                match_confidence=0.9,
+                requested_at=T0,
+            ),
+        )
+
+    cards = w.page().split('<article class="wb-card wb-decision"')[1:]
+
+    assert len(cards) == 2
+    warnings = sorted(c.split("1 other pending approval is for INV-2234 (", 1)[1].split(")", 1)[0] for c in cards)
+    assert warnings == ["₹3,500", "₹4,000"]  # each card names the other one
+
+
+def test_a_single_pending_approval_has_no_sibling_warning():
+    w = World()
+    w.store.create_approval(
+        BIZ,
+        PendingApproval(
+            decision=Decision(
+                action=Action.MARK_PAID,
+                invoice_id="INV-2234",
+                amount=15000,
+                requires_approval=True,
+                rule_applied="exact_match_close",
+                reason="r",
+            ),
+            customer_phone="+919811111111",
+            language=Language.ENGLISH,
+            input_type=InputType.TEXT,
+            extracted_fields={"amount": 15000},
+            match_confidence=0.9,
+            requested_at=T0,
+        ),
+    )
+
+    assert "other pending approval" not in w.page()
