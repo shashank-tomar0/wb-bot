@@ -2,6 +2,11 @@
 
 Run: `uv run uvicorn app.main:app`. SIE, Twilio and SQLite clients are built on first use, so the app imports and
 serves /healthz with empty keys.
+
+WHATSAPP_MODE=twilio_poll: no webhook reaches the trial sender, so a daemon thread (app.channels.twilio_poller) lists
+inbound messages from Twilio's REST API, started and stopped by the app lifespan; it only starts when Twilio
+credentials (or a test client) are present. Replies go to the web chat (ChatMessenger). The web chat (/chat) is mounted
+in every mode and shares the poller's InboundHandler; the webhook stays mounted too.
 """
 
 from __future__ import annotations
@@ -16,11 +21,13 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from app.api.chat import chat_router
 from app.api.dashboard import admin_router
 from app.api.onboarding import onboarding_router
 from app.api.webhook import twilio_router
 from app.config import Settings, get_settings
 from app.domain import BusinessRules
+from app.inbound import InboundHandler
 from app.phones import normalise_phone
 from app.pipeline import Pipeline
 from app.ports import InvoiceMatcher, Messenger, PaymentExtractor, Store, Transcriber
@@ -47,6 +54,7 @@ class Deps:
     transcriber: Transcriber | None = None
     matcher: InvoiceMatcher | None = None
     clock: Callable[[], datetime] | None = None
+    twilio_client: Any = None  # twilio.rest.Client for the poller
 
 
 class _Lazy:
@@ -65,10 +73,11 @@ class _Lazy:
         return getattr(self._target, name)
 
 
-WHATSAPP_MODES = ("twilio", "twilio_trial")
+WHATSAPP_MODES = ("twilio", "twilio_trial", "twilio_poll")
 
 
 def _production(settings: Settings, deps: Deps) -> Deps:
+    from app.channels.chat_messenger import ChatMessenger
     from app.channels.outbox_messenger import OutboxMessenger
     from app.channels.twilio_messenger import TwilioMessenger
     from app.sie.client import make_client
@@ -89,6 +98,10 @@ def _production(settings: Settings, deps: Deps) -> Deps:
             public_base_url=settings.public_base_url,
         )
         messenger = deps.messenger or outbox
+    elif settings.whatsapp_mode == "twilio_poll":
+        # The trial account can neither send nor receive webhooks; replies show in the web chat.
+        chat = ChatMessenger(store, settings.business_id, settings, download=lambda url: twilio.download_media(url))
+        messenger = deps.messenger or chat
     else:
         messenger = deps.messenger or twilio
     return Deps(
@@ -98,6 +111,7 @@ def _production(settings: Settings, deps: Deps) -> Deps:
         transcriber=deps.transcriber or SieTranscriber(sie, settings.sie_stt_model),
         matcher=deps.matcher or SieMatcher(sie, settings.sie_embed_model, settings.sie_rerank_model),
         clock=deps.clock or ist_now,
+        twilio_client=deps.twilio_client,
     )
 
 
@@ -139,23 +153,39 @@ def create_app(settings: Settings | None = None, *, deps: Deps | None = None, do
         clock=wired.clock,
     )
     admin_token = settings.admin_token.get_secret_value()
+    handler = InboundHandler(pipeline, settings)
+    poller = _poller(settings, wired, handler)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         seed_rules(wired.store, settings)
-        yield
+        if poller is None:
+            yield
+            return
+        stop = threading.Event()
+        thread = threading.Thread(target=poller.run, args=(stop,), name="twilio-poller", daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=max(5.0, settings.poll_interval_s))
 
     urls = {} if docs else {"docs_url": None, "redoc_url": None, "openapi_url": None}
     app = FastAPI(title="wb-bot", lifespan=lifespan, **urls)
 
     @app.get("/healthz")
     def healthz() -> dict:
-        return {
+        health = {
             "ok": True,
             "sie": bool(settings.sie_api_key.get_secret_value()),
-            "twilio": bool(settings.twilio_account_sid and settings.twilio_auth_token.get_secret_value()),
+            "twilio": _twilio_configured(settings),
             "whatsapp_mode": settings.whatsapp_mode,
         }
+        if settings.whatsapp_mode == "twilio_poll":
+            last = poller.last_success if poller else None
+            health["last_poll"] = last.isoformat() if last else None
+        return health
 
     app.include_router(twilio_router(pipeline, settings))
     admin = {
@@ -165,7 +195,31 @@ def create_app(settings: Settings | None = None, *, deps: Deps | None = None, do
     }
     app.include_router(admin_router(pipeline, **admin))
     app.include_router(onboarding_router(wired.store, **admin))
+    app.include_router(
+        chat_router(wired.store, pipeline, handler, settings, admin_token, secure_cookie=admin["secure_cookie"])
+    )
     return app
+
+
+def _twilio_configured(settings: Settings) -> bool:
+    return bool(settings.twilio_account_sid and settings.twilio_auth_token.get_secret_value())
+
+
+def _poller(settings: Settings, wired: Deps, handler: InboundHandler):
+    """The poll-mode TwilioPoller, or None in other modes or when there is no way to reach Twilio."""
+    if settings.whatsapp_mode != "twilio_poll":
+        return None
+    from app.channels.twilio_poller import TwilioPoller
+
+    client = wired.twilio_client
+    if client is None:
+        if not _twilio_configured(settings):
+            logger.warning("WHATSAPP_MODE=twilio_poll but Twilio credentials are empty; not polling")
+            return None
+        from twilio.rest import Client
+
+        client = Client(settings.twilio_account_sid, settings.twilio_auth_token.get_secret_value())
+    return TwilioPoller(client, settings, handler)
 
 
 app = create_app()
