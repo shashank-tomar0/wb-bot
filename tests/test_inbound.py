@@ -232,3 +232,12 @@ def test_chat_log_failure_does_not_stop_the_message():
 
     assert len(world.approval_ids()) == 1
     assert world.steps("error") == []
+
+
+def test_web_chat_messages_are_not_recorded_twice():
+    store = FakeStore()
+    handler = InboundHandler.__new__(InboundHandler)
+    handler.store, handler.business_id = store, "biz_001"
+    handler._record_chat({"MessageSid": "WEBabc", "Body": "hi"}, "+919958780881")
+    handler._record_chat({"MessageSid": "SMabc", "Body": "hi"}, "+919958780881")
+    assert [line["body"] for line in store.chat("biz_001")] == ["hi"]
