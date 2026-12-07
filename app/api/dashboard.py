@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import json
 import logging
-from html import escape
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
@@ -23,13 +24,14 @@ from app.domain import ApprovalRecord, ApprovalStatus, InputType, Invoice, LogRe
 from app.pipeline import Pipeline
 from app.replies import format_inr
 from app.statement import parse_statement_report
+from app.web.ui import badge, empty, esc, notice, page
 
 logger = logging.getLogger(__name__)
 
-LOG_COLUMNS = list(LogRecord.model_fields)
+IST = timezone(timedelta(hours=5, minutes=30))
 
 CHOICES = {"approve": ApprovalStatus.APPROVED, "reject": ApprovalStatus.REJECTED, "info": ApprovalStatus.NEEDS_INFO}
-BUTTONS = (("approve", "Approve"), ("reject", "Reject"), ("info", "Need more info"))
+BUTTONS = (("approve", "Approve", "wb-good"), ("reject", "Reject", "wb-bad"), ("info", "Need more info", "wb-quiet"))
 # What the newest owner-reply log record for an approval means, keyed by step (approval_held by its status).
 NOTICES = {
     "payment_applied": "Approved {id}: payment recorded.",
@@ -45,6 +47,12 @@ NOTICES = {
     "customer_notify_failed": "{id}: Payment recorded; the customer could not be notified.",
     "error": "Something went wrong with {id}; check the audit log before trying again.",
 }
+# Notice colour per NOTICES key; anything not listed is a warning (nothing or not everything happened).
+NOTICE_KINDS = {"payment_applied": "good", "approved": "good", "error": "bad"}
+# Steps that get a filter link on /logs, in this order.
+COMMON_STEPS = (
+    "payment_applied", "approval_requested", "approval_held", "customer_reply", "stale_decision", "error",
+)  # fmt: skip
 
 
 def admin_router(pipeline: Pipeline, *, admin_token: str, business_id: str, secure_cookie: bool = False) -> APIRouter:
@@ -106,8 +114,8 @@ def admin_router(pipeline: Pipeline, *, admin_token: str, business_id: str, secu
         return [r.model_dump(mode="json") for r in newest_first()]
 
     @router.get("/logs", response_class=HTMLResponse)
-    def logs_html() -> HTMLResponse:
-        return HTMLResponse(_logs_page([r.model_dump(mode="json") for r in newest_first()]))
+    def logs_html(step: str | None = None) -> HTMLResponse:
+        return HTMLResponse(_logs_page(newest_first(), step or None))
 
     @router.get("/approvals")
     def approvals(request: Request, approval: str | None = None, result: str | None = None):
@@ -117,12 +125,12 @@ def admin_router(pipeline: Pipeline, *, admin_token: str, business_id: str, secu
             return [a.model_dump(mode="json") for a in pending]
         rules = store.get_rules(business_id)
         inbox = [m for m in store.outbound(business_id, rules.owner_phone) if _still_asking(m)] if rules else []
-        notice = None
+        message = ""
         known = store.get_approval(approval) if approval else None
         if result in NOTICES and known is not None and known.business_id == business_id:
-            notice = NOTICES[result].format(id=known.approval_id)
+            message = notice(NOTICES[result].format(id=known.approval_id), NOTICE_KINDS.get(result, "warn"))
         invoices = {a.approval_id: _invoice(a) for a in pending}
-        return HTMLResponse(_approvals_page(pending, invoices, inbox, notice))
+        return HTMLResponse(_approvals_page(pending, invoices, inbox, message))
 
     def _still_asking(message: dict) -> bool:
         """Approval prompts for answered or timed-out approvals are hidden; prompts for unknown ids stay visible."""
@@ -204,14 +212,6 @@ def admin_router(pipeline: Pipeline, *, admin_token: str, business_id: str, secu
     return router
 
 
-def _cell(value) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, dict | list):
-        value = json.dumps(value, ensure_ascii=False)
-    return escape(str(value))
-
-
 def _outcome(new_records: list[LogRecord], owner: str) -> str:
     """The NOTICES key for the newest record the owner's reply produced (the customer confirmation is not the outcome).
 
@@ -224,75 +224,213 @@ def _outcome(new_records: list[LogRecord], owner: str) -> str:
     return f"held_{newest.approval_status}" if newest.step == "approval_held" else newest.step
 
 
+ACTION_LABELS = {
+    "mark_paid": ("Mark paid", "green"),
+    "mark_partial": ("Mark part paid", "blue"),
+    "ask_clarification": ("Ask the customer", ""),
+    "flag_mismatch": ("Amount mismatch", "warn"),
+    "acknowledge": ("Acknowledge", ""),
+}
+INPUT_LABELS = {"text": "Text", "voice": "Voice note", "upi_ref": "UPI ref", "statement_row": "Bank statement row"}
+LANGUAGE_LABELS = {"hi": "Hindi", "en": "English", "hinglish": "Hinglish"}
+
+# Stopgap page-local styles until the captain moves them into app.css (contract change request in the PR).
+APPROVALS_STYLE = """<style>
+.wb-decision{display:grid;gap:14px}
+.wb-decision .wb-card-head{margin:0;align-items:flex-start}
+.wb-decision h2{font-size:1.15rem}
+.wb-amounts{display:flex;flex-wrap:wrap;gap:12px 32px}
+.wb-decision .wb-btn-row form{flex:1 1 160px}
+.wb-decision .wb-btn-row .dh-button{width:100%;justify-content:center}
+.wb-top a.dh-button{text-decoration:none}
+.wb-inbox{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.wb-inbox li{padding-bottom:10px;border-bottom:1px solid var(--dh-edge)}
+.wb-inbox li:last-child{border-bottom:0;padding-bottom:0}
+.wb-inbox pre{margin:2px 0 0;font:inherit;font-size:14px;color:var(--dh-muted);white-space:pre-wrap;
+overflow-wrap:anywhere}
+</style>"""
+LOGS_STYLE = """<style>
+.wb-filters{display:flex;flex-wrap:wrap;gap:8px}
+.wb-filters a{text-decoration:none}
+.wb-filters a[aria-current]{outline:2px solid var(--dh-accent);outline-offset:1px}
+.wb-logs{max-height:calc(100vh - 210px)}
+.wb-logs td{white-space:nowrap}
+.wb-logs td.wb-wide{white-space:normal;min-width:16em;max-width:28em;overflow-wrap:anywhere}
+.wb-logs td.wb-wide:nth-child(13){min-width:28em;max-width:40em}
+.wb-logs summary{cursor:pointer;color:var(--dh-muted);font-size:12.5px}
+.wb-logs pre{margin:6px 0 0;padding:10px;border-radius:8px;background:var(--dh-well);white-space:pre-wrap;
+overflow-wrap:anywhere;font-size:12px}
+</style>"""
+
+
 def _money(value) -> str:
-    return escape(format_inr(value)) if isinstance(value, int | float) else ""
+    return esc(format_inr(value)) if isinstance(value, int | float) else ""
+
+
+def _ist(ts: datetime) -> str:
+    """IST wall time; naive timestamps are taken as already IST (the app clock is IST)."""
+    local = ts.astimezone(IST) if ts.tzinfo else ts
+    return local.strftime("%Y-%m-%d %H:%M IST")
+
+
+def _percent(value: float | None) -> str:
+    return f"{value:.0%}" if isinstance(value, int | float) else ""
+
+
+def _input(input_type, language) -> str:
+    parts = [INPUT_LABELS.get(str(input_type), str(input_type)) if input_type else ""]
+    if language:
+        parts.append(LANGUAGE_LABELS.get(str(language), str(language)))
+    return " · ".join(p for p in parts if p)
 
 
 def _approval_card(a: ApprovalRecord, invoice: Invoice | None) -> str:
     d = a.decision
     fields = a.extracted_fields or {}
     bank = fields.get("amount") if a.input_type == InputType.STATEMENT_ROW else fields.get("statement_amount")
-    customer = " ".join(x for x in (invoice.customer_name if invoice else None, a.customer_phone) if x)
+    customer = (invoice.customer_name if invoice else None) or a.customer_phone or "Unknown payer (bank statement row)"
+    label, tone = ACTION_LABELS.get(str(d.action), (str(d.action), ""))
+    head_sub = " · ".join(x for x in (d.invoice_id, a.customer_phone if invoice else None, a.approval_id) if x)
+    amounts = [('<div class="wb-stat"><span class="wb-stat-label">Claimed</span>'
+                f'<span class="wb-stat-value">{_money(d.amount) or "—"}</span></div>')]  # fmt: skip
+    if isinstance(bank, int | float):
+        amounts.append(
+            '<div class="wb-stat"><span class="wb-stat-label">Bank statement shows</span>'
+            f'<span class="wb-stat-value">{_money(bank)}</span></div>'
+        )
     rows = [
-        ("Customer", _cell(customer or "unknown (bank statement row)")),
-        ("Invoice", _cell(d.invoice_id)),
-        ("Amount", _money(d.amount)),
-        ("Statement amount", _money(bank)),
-        ("Action", _cell(d.action)),
-        ("Rule", _cell(d.rule_applied)),
-        ("Why", _cell(d.reason)),
-        ("Requested", _cell(a.requested_at.isoformat(sep=" ", timespec="minutes"))),
+        ("Rule", esc(d.rule_applied)),
+        ("Why", esc(d.reason)),
+        ("Match confidence", esc(_percent(a.match_confidence))),
+        ("Came in as", esc(_input(a.input_type, a.language))),
+        ("Requested", esc(_ist(a.requested_at))),
     ]
-    dl = "".join(f"<dt>{label}</dt><dd>{value}</dd>" for label, value in rows if value)
-    path = escape(quote(a.approval_id, safe=""))
+    dl = "".join(f"<dt>{name}</dt><dd>{value}</dd>" for name, value in rows if value)
+    path = esc(quote(a.approval_id, safe=""))
     buttons = "".join(
-        f'<form method="post" action="/approvals/{path}/{choice}"><button class="{choice}">{label}</button></form>'
-        for choice, label in BUTTONS
+        f'<form method="post" action="/approvals/{path}/{choice}">'
+        f'<button class="dh-button wb-big {cls}" type="submit">{text}</button></form>'
+        for choice, text, cls in BUTTONS
     )
-    title = f"<h2>{_cell(a.approval_id)}</h2>"
-    return f'<section class="card">{title}<dl>{dl}</dl><div class="buttons">{buttons}</div></section>'
+    return (
+        f'<article class="wb-card wb-decision" aria-label="Approval {esc(a.approval_id)}">'
+        f'<div class="wb-card-head"><div><h2>{esc(customer)}</h2><p class="wb-faint" style="margin:2px 0 0">'
+        f"{esc(head_sub)}</p></div>{badge(label, tone)}</div>"
+        f'<div class="wb-amounts">{"".join(amounts)}</div>'
+        f'<dl class="wb-kv">{dl}</dl><div class="wb-btn-row">{buttons}</div></article>'
+    )
 
 
 def _approvals_page(
-    pending: list[ApprovalRecord], invoices: dict[str, Invoice | None], inbox: list[dict], notice: str | None
+    pending: list[ApprovalRecord], invoices: dict[str, Invoice | None], inbox: list[dict], message: str
 ) -> str:
-    cards = "".join(_approval_card(a, invoices.get(a.approval_id)) for a in pending) or "<p>Nothing to approve.</p>"
-    messages = "".join(
-        f"<li><small>{_cell(m.get('created_at'))} {_cell(m.get('kind'))}</small><pre>{_cell(m.get('body'))}</pre></li>"
+    cards = "".join(_approval_card(a, invoices.get(a.approval_id)) for a in pending) or empty(
+        "Nothing waiting for you",
+        "When a payment needs your yes or no (a bank credit, a big amount, a mismatch), it shows up here as a card.",
+    )
+    items = "".join(
+        f'<li><span class="wb-faint">{esc(m.get("kind"))}'
+        f"{' · ' + esc(m.get('created_at')) if m.get('created_at') else ''}</span><pre>{esc(m.get('body'))}</pre></li>"
         for m in inbox
     )
-    notice_html = f'<p class="notice" role="status">{escape(notice)}</p>' if notice else ""
-    return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Approvals</title>
-<style>body{{font:17px/1.4 sans-serif;margin:0 auto;max-width:40em;padding:12px}}
-.card{{border:1px solid #bbb;border-radius:8px;padding:12px;margin:12px 0}}h2{{font-size:1em;margin:0 0 8px}}
-dl{{margin:0}}dt{{font-weight:bold;color:#555;font-size:.85em}}dd{{margin:0 0 6px;overflow-wrap:anywhere}}
-.buttons{{display:flex;flex-direction:column;gap:8px;margin-top:10px}}form{{margin:0}}
-button{{width:100%;min-height:52px;font-size:1.1em;border:0;border-radius:8px;color:#fff}}
-.approve{{background:#1a7f37}}.reject{{background:#b42318}}.info{{background:#555}}
-.notice{{background:#fff4c2;border:1px solid #e0c200;border-radius:8px;padding:10px}}
-pre{{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;font:inherit}}ul{{padding-left:1.2em}}</style></head>
-<body>
-<h1>Approvals ({len(pending)} pending)</h1>
-{notice_html}{cards}
-<h1>Owner inbox</h1>
-<p><small>Messages held for the owner's WhatsApp.</small></p>
-{f"<ul>{messages}</ul>" if messages else "<p>No held messages.</p>"}
-<p><a href="/approvals">Refresh</a> · <a href="/logs">Audit log</a></p>
-</body></html>
-"""
+    held = (
+        f'<ul class="wb-inbox">{items}</ul>' if items else '<p class="wb-faint" style="margin:0">No held messages.</p>'
+    )
+    inbox_html = (
+        '<section class="wb-card"><div class="wb-card-head"><div><h2>Owner inbox</h2>'
+        '<p class="wb-faint" style="margin:2px 0 0">Messages held for the owner\'s WhatsApp</p></div></div>'
+        f"{held}</section>"
+    )
+    actions = (
+        '<a class="dh-button wb-quiet" href="/approvals">Refresh</a>'
+        '<a class="dh-button wb-quiet" href="/logs">Audit log</a>'
+    )
+    subtitle = f"{len(pending)} waiting for you" if pending else "All caught up"
+    body = f'{APPROVALS_STYLE}{message}<div class="wb-stack">{cards}</div>{inbox_html}'
+    return page("Approvals", body, active="/approvals", subtitle=subtitle, actions=actions)
 
 
-def _logs_page(rows: list[dict]) -> str:
-    head = "".join(f"<th>{escape(c)}</th>" for c in LOG_COLUMNS)
-    body = "".join("<tr>" + "".join(f"<td>{_cell(r.get(c))}</td>" for c in LOG_COLUMNS) + "</tr>" for r in rows)
-    return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Audit log</title>
-<style>table{{border-collapse:collapse;font:13px sans-serif}}td,th{{border:1px solid #ccc;padding:4px;
-vertical-align:top}}td{{max-width:28em;overflow-wrap:anywhere}}</style></head>
-<body>
-<h1>Audit log ({len(rows)} records, newest first)</h1>
-<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>
-</body></html>
-"""
+def _step_tone(step: str) -> str:
+    if step in ("error", "poll_error") or step.endswith("_failed"):
+        return "bad"
+    if "stale" in step or "held" in step:
+        return "warn"
+    if step.startswith("approval_"):
+        return "blue"
+    return "green" if step == "payment_applied" else ""
+
+
+# Column headers are the spec 5.8 field names so the audit table and logs.json read the same; rule_reason sits under
+# rule_applied, and every row's <details> holds the whole record.
+LOG_HEADS = (
+    "timestamp", "step", "customer_id", "input_type", "input_language", "decision", "rule_applied",
+    "match_confidence", "approval_status", "approver", "final_message_sent", "match_candidate", "extracted_fields",
+    "business_id",
+)  # fmt: skip
+
+
+def _fields(fields: dict, limit: int = 60) -> str:
+    """Scalar fields, each cut to `limit` characters; nested values and the whole record are in <details>."""
+
+    def short(value) -> str:
+        text = str(value)
+        return text if len(text) <= limit else text[: limit - 1] + "…"
+
+    flat = [(k, v) for k, v in fields.items() if v is not None and not isinstance(v, dict | list)]
+    return " · ".join(f'<span class="wb-faint">{esc(k)}</span> {esc(short(v))}' for k, v in flat)
+
+
+def _log_row(r: LogRecord) -> str:
+    rule = esc(r.rule_applied)
+    if r.rule_reason:
+        rule += f'<br><span class="wb-faint">{esc(r.rule_reason)}</span>'
+    full = json.dumps(r.model_dump(mode="json"), ensure_ascii=False, indent=2)
+    cells = [
+        esc(_ist(r.timestamp)),
+        badge(r.step, _step_tone(r.step)),
+        esc(r.customer_id),
+        esc(INPUT_LABELS.get(str(r.input_type), r.input_type)),
+        esc(LANGUAGE_LABELS.get(str(r.input_language), r.input_language) if r.input_language else ""),
+        esc(r.decision),
+        rule,
+        esc(_percent(r.match_confidence)),
+        esc(r.approval_status),
+        esc(r.approver),
+        esc(r.final_message_sent)
+        + f'<details><summary>Full record</summary><pre class="wb-mono">{esc(full)}</pre></details>',
+        esc(r.match_candidate),
+        _fields(r.extracted_fields or {}),
+        esc(r.business_id),
+    ]
+    wide = {6, 10, 12}  # rule, message (+ details), extracted fields wrap; the short columns stay on one line
+    tds = (f'<td class="wb-wide">{c}</td>' if i in wide else f"<td>{c}</td>" for i, c in enumerate(cells))
+    return "<tr>" + "".join(tds) + "</tr>"
+
+
+def _logs_page(records: list[LogRecord], step: str | None) -> str:
+    counts = Counter(r.step for r in records)
+    steps = list(COMMON_STEPS) + ([step] if step and step not in COMMON_STEPS else [])
+    links = [f'<a class="dh-badge{" dh-badge--green" if not step else ""}" href="/logs"'
+             f'{" aria-current=\"page\"" if not step else ""}>All {len(records)}</a>']  # fmt: skip
+    for s in steps:
+        current = s == step
+        links.append(
+            f'<a class="dh-badge{" dh-badge--green" if current else ""}" href="/logs?{esc(urlencode({"step": s}))}"'
+            f"{' aria-current="page"' if current else ''}>{esc(s)} {counts.get(s, 0)}</a>"
+        )
+    shown = [r for r in records if r.step == step] if step else records
+    if shown:
+        head = "".join(f"<th>{h}</th>" for h in LOG_HEADS)
+        table = (
+            f'<div class="wb-table-wrap wb-logs"><table class="wb-table"><thead><tr>{head}</tr></thead>'
+            f"<tbody>{''.join(_log_row(r) for r in shown)}</tbody></table></div>"
+        )
+    elif step:
+        table = empty(f"No {step} records", "Pick another step above, or All, to see the rest of the log.")
+    else:
+        table = empty("No records yet", "Every step the agent takes (a reply, a match, an approval) is logged here.")
+    body = f'{LOGS_STYLE}<nav class="wb-filters" aria-label="Filter by step">{"".join(links)}</nav>{table}'
+    subtitle = f"{len(shown)} record{'' if len(shown) == 1 else 's'}, newest first" + (
+        f" · step {step}" if step else ""
+    )
+    return page("Audit log", body, active="/logs", subtitle=subtitle)
