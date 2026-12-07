@@ -644,3 +644,7 @@ def test_a_single_pending_approval_has_no_sibling_warning():
     )
 
     assert "other pending approval" not in w.page()
+
+
+def test_approvals_page_reloads_itself_so_new_claims_appear_without_a_click():
+    assert '<meta http-equiv="refresh" content="8">' in World().page()
