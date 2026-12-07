@@ -1,0 +1,231 @@
+/* tabs: from designs.here (https://designs.here/designs/tabs/), used under its licence. Do not edit; recolour via --dh-* variables. */
+/* Tabs in two looks, shown on one project card: a raised pill that slides
+   inside a soft track, and an accent line that slides under the chosen tab.
+   The script sets --x and --w on the list to the chosen tab's place. */
+.dh-tabs-card {
+  --accent: var(--dh-accent, #2563ff);
+  --line: color-mix(in srgb, var(--dh-fg, #171717) 9%, transparent);
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  overflow: hidden;
+  width: min(400px, 100%);
+  border-radius: 14px;
+  background: var(--dh-raised, #fff);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 1px 2px color-mix(in srgb, var(--dh-fg, #171717) 10%, transparent);
+  color: var(--dh-fg, #171717);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: left;
+}
+.dh-tabs-card :is(p, ul) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dh-tabs header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 14px 0 16px;
+}
+.dh-tabs header p {
+  display: grid;
+  min-width: 0;
+}
+.dh-tabs header b {
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+}
+.dh-tabs header span {
+  color: var(--dh-muted, #5c5c5c);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.dh-tabs-list {
+  position: relative;
+  display: flex;
+}
+.dh-tabs-list button {
+  position: relative;
+  z-index: 1;
+  border: 0;
+  background: none;
+  color: var(--dh-muted, #5c5c5c);
+  font: inherit;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 150ms var(--ease);
+}
+.dh-tabs-list button[aria-selected="true"] {
+  color: var(--dh-fg, #171717);
+}
+.dh-tabs-list button:focus-visible {
+  box-shadow: 0 0 0 2px var(--dh-faint, #8a8a8a);
+}
+.dh-tabs-mark {
+  position: absolute;
+  left: 0;
+  width: calc(var(--w, 0) * 1px);
+  opacity: var(--on, 0);
+  pointer-events: none;
+  translate: calc(var(--x, 0) * 1px) 0;
+}
+.dh-tabs-list[data-ready] .dh-tabs-mark {
+  transition:
+    translate 320ms var(--ease),
+    width 320ms var(--ease);
+}
+
+/* The pill: a raised chip in a sunk track. */
+.dh-tabs[data-kind="pill"] .dh-tabs-list {
+  flex: none;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--dh-well, #ededeb);
+}
+.dh-tabs[data-kind="pill"] .dh-tabs-list button {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.dh-tabs[data-kind="pill"] .dh-tabs-mark {
+  top: 2px;
+  bottom: 2px;
+  border-radius: 6px;
+  background: var(--dh-raised, #fff);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 1px 2px color-mix(in srgb, var(--dh-fg, #171717) 14%, transparent);
+}
+
+/* The line: an accent bar on the list's bottom edge. */
+.dh-tabs[data-kind="line"] .dh-tabs-list {
+  gap: 18px;
+  padding: 0 16px;
+  box-shadow: inset 0 -1px 0 var(--line);
+}
+.dh-tabs[data-kind="line"] .dh-tabs-list button {
+  height: 36px;
+  padding: 0;
+  border-radius: 4px;
+}
+.dh-tabs[data-kind="line"] .dh-tabs-mark {
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+}
+
+.dh-tabs-panel {
+  outline: none;
+  animation: dh-tabs-in 280ms var(--ease);
+}
+.dh-tabs-panel:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--dh-faint, #8a8a8a);
+}
+.dh-tabs-figure {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 12px 16px 14px !important;
+  color: var(--dh-muted, #5c5c5c);
+}
+.dh-tabs-figure b {
+  color: var(--dh-fg, #171717);
+  font-size: 24px;
+  font-weight: 500;
+  line-height: 28px;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.dh-tabs-figure em {
+  align-self: center;
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, #1fa750 14%, transparent);
+  color: color-mix(in srgb, #1fa750 70%, var(--dh-fg, #171717));
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 500;
+  line-height: 16px;
+}
+.dh-tabs-rows {
+  padding: 4px 0 6px !important;
+}
+.dh-tabs-rows li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 16px;
+  padding: 7px 0;
+}
+.dh-tabs-rows li + li {
+  border-top: 1px solid var(--line);
+}
+.dh-tabs-rows span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dh-tabs-rows em {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--dh-muted, #5c5c5c);
+  font-size: 12px;
+  font-style: normal;
+}
+.dh-tabs-rows em[data-dot]::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dh-faint, #8a8a8a);
+}
+.dh-tabs-rows em[data-dot="good"]::before {
+  background: #1fa750;
+}
+.dh-tabs-rows em[data-dot="warn"]::before {
+  background: #e39b0b;
+}
+
+@keyframes dh-tabs-in {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(-4px);
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dh-tabs-list button:hover {
+    color: var(--dh-fg, #171717);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dh-tabs-list[data-ready] .dh-tabs-mark {
+    transition: none;
+  }
+  .dh-tabs-panel {
+    animation: dh-tabs-fade 150ms;
+  }
+}
+@keyframes dh-tabs-fade {
+  from {
+    opacity: 0;
+  }
+}

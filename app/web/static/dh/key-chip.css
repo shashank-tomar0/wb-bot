@@ -1,0 +1,14 @@
+/* key-chip: from designs.here (https://designs.here/designs/key-chip/), used under its licence. Do not edit; recolour via --dh-* variables. */
+.dh-key {
+  display: inline-grid;
+  place-items: center;
+  min-width: 2.2em;
+  height: 2.2em;
+  padding: 0 0.5em;
+  border-radius: 0.5em;
+  background: var(--dh-raised, #fff);
+  color: var(--dh-fg, #171717);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+  box-shadow: 0 0 0 0.5px var(--dh-edge, #d6d6d2), 0 0.15em 0 var(--dh-edge, #d6d6d2);
+}
