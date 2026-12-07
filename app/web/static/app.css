@@ -1,19 +1,19 @@
 /* wb-bot app shell. Components come from designs.here (static/dh/*.css) and are recoloured only through --dh-* tokens. */
 :root {
-  --dh-accent: #0f7b5f;
+  --dh-accent: #0a0a0a;
   --dh-on-accent: #ffffff;
-  --dh-fg: #15201c;
-  --dh-bg: #f5f7f6;
-  --dh-muted: #4f5d57;
-  --dh-faint: #8a958f;
-  --dh-well: #eaefec;
+  --dh-fg: #0a0a0a;
+  --dh-bg: #fafafa;
+  --dh-muted: #525252;
+  --dh-faint: #8f8f8f;
+  --dh-well: #f0f0f0;
   --dh-raised: #ffffff;
-  --dh-edge: #dbe3df;
-  --wb-good: #1c7a3a;
+  --dh-edge: #e5e5e5;
+  --wb-good: #0a0a0a;
   --wb-warn: #a15c00;
   --wb-bad: #b42318;
   --wb-radius: 14px;
-  --wb-shadow: 0 0 0 1px rgb(21 32 28 / 0.06), 0 1px 2px rgb(21 32 28 / 0.06), 0 8px 24px -12px rgb(21 32 28 / 0.12);
+  --wb-shadow: 0 0 0 1px rgb(0 0 0 / 0.06), 0 1px 2px rgb(0 0 0 / 0.05), 0 12px 32px -16px rgb(0 0 0 / 0.18);
   color-scheme: light;
 }
 
@@ -132,3 +132,188 @@ h2 { font-size: 1.05rem; font-weight: 600; }
 
 /* page-level feedback line: the designs.here notice set in a card */
 .dh-notice.wb-notice { margin: 0; padding: 12px 16px; border-radius: var(--wb-radius); background: var(--dh-raised); box-shadow: var(--wb-shadow); }
+
+/* ---- page styles (moved from page-local <style> stopgaps; one section per page) ---- */
+/* from app/api/chat.py STYLE */
+.wb-chat-list{list-style:none;margin:0;padding:6px;display:grid}
+.wb-chat-list a{display:flex;gap:12px;align-items:center;padding:10px 12px;border-radius:10px;text-decoration:none;
+min-width:0}
+.wb-chat-list a:hover{background:color-mix(in srgb,var(--dh-accent) 5%,transparent)}
+.wb-chat-list li+li a{box-shadow:0 -1px 0 var(--dh-edge)}
+.wb-chat-text{flex:1;min-width:0;display:grid;gap:2px}
+.wb-chat-top{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
+.wb-chat-top strong{font-variant-numeric:tabular-nums;white-space:nowrap}
+.wb-chat-top time{margin-left:auto;color:var(--dh-faint);font-size:12.5px;white-space:nowrap}
+.wb-chat-last{color:var(--dh-muted);font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb-open{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:0}
+.wb-open .dh-field{flex:1 1 14em}
+.wb-open .dh-field input{width:100%}
+.wb-chat-card{padding:0}
+.wb-thread{display:flex;flex-direction:column-reverse;overflow-y:auto;max-height:calc(100dvh - 330px);min-height:240px}
+.wb-lines{display:grid;gap:8px}
+.wb-bubble[data-kind="approval"]{box-shadow:inset 3px 0 0 #e39b0b,0 1px 1px rgb(0 0 0 / .08)}
+.wb-bubble-meta .dh-badge{height:1.6em;font-size:11px}
+.wb-bubble-empty{justify-self:center;color:var(--dh-muted);background:var(--dh-raised);border-radius:10px;
+padding:6px 12px;font-size:13.5px}
+.wb-composer{position:sticky;bottom:0;z-index:4;display:grid;gap:6px;padding:12px;border-radius:var(--wb-radius);
+background:var(--dh-raised);box-shadow:var(--wb-shadow)}
+.wb-composer form{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0}
+.wb-composer textarea{flex:1 1 16em;min-height:2.6em;padding:.55em .85em;border:0;border-radius:.65em;
+background:var(--dh-well);color:inherit;font:inherit;resize:vertical}
+.wb-composer textarea:focus-visible{outline:2px solid var(--dh-faint)}
+.wb-composer input[type=file]{flex:1 1 14em;min-width:0;font-size:13px;color:var(--dh-muted)}
+.wb-composer p{margin:0}
+a.dh-button{text-decoration:none}
+.dh-alert{animation:none}
+
+/* from app/api/dashboard.py APPROVALS_STYLE */
+.wb-decision{display:grid;gap:14px}
+.wb-decision .wb-card-head{margin:0;align-items:flex-start}
+.wb-decision h2{font-size:1.15rem}
+.wb-amounts{display:flex;flex-wrap:wrap;gap:12px 32px}
+.wb-decision .wb-btn-row form{flex:1 1 160px}
+.wb-decision .wb-btn-row .dh-button{width:100%;justify-content:center}
+.wb-top a.dh-button{text-decoration:none}
+.wb-inbox{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.wb-inbox li{padding-bottom:10px;border-bottom:1px solid var(--dh-edge)}
+.wb-inbox li:last-child{border-bottom:0;padding-bottom:0}
+.wb-inbox pre{margin:2px 0 0;font:inherit;font-size:14px;color:var(--dh-muted);white-space:pre-wrap;
+overflow-wrap:anywhere}
+
+/* from app/api/dashboard.py LOGS_STYLE */
+.wb-filters{display:flex;flex-wrap:wrap;gap:8px}
+.wb-filters a{text-decoration:none}
+.wb-filters a[aria-current]{outline:2px solid var(--dh-accent);outline-offset:1px}
+.wb-logs{max-height:calc(100vh - 210px)}
+.wb-logs td{white-space:nowrap}
+.wb-logs td.wb-wide{white-space:normal;min-width:16em;max-width:28em;overflow-wrap:anywhere}
+.wb-logs td.wb-wide:nth-child(13){min-width:28em;max-width:40em}
+.wb-logs summary{cursor:pointer;color:var(--dh-muted);font-size:12.5px}
+.wb-logs pre{margin:6px 0 0;padding:10px;border-radius:8px;background:var(--dh-well);white-space:pre-wrap;
+overflow-wrap:anywhere;font-size:12px}
+
+/* from app/api/overview.py STYLE */
+.wb-ov .dh-timeline-card { width: 100%; box-shadow: var(--wb-shadow); }
+.wb-ov .dh-timeline li > p:not(.dh-timeline-text) {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0;
+}
+.wb-ov .dh-timeline .dh-timeline-text { overflow-wrap: anywhere; }
+.wb-ov a.dh-button { text-decoration: none; }
+.wb-ov .wb-cols {
+  display: grid; gap: 20px; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start;
+}
+@media (max-width: 960px) { .wb-ov .wb-cols { grid-template-columns: 1fr; } }
+.wb-ov .wb-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.wb-ov .wb-list li + li { border-top: 1px solid var(--dh-edge); }
+.wb-ov .wb-list a { display: flex; gap: 12px; align-items: center; padding: 10px 0; text-decoration: none; }
+.wb-ov .wb-list .wb-who { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.wb-ov .wb-list .wb-who b { font-weight: 550; overflow-wrap: anywhere; }
+.wb-ov .wb-amt { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wb-ov .dh-seg a {
+  display: inline-flex; align-items: center; height: 2em; padding: 0 0.9em; border-radius: 0.52em;
+  color: var(--dh-muted); font-weight: 500; text-decoration: none;
+}
+.wb-ov .dh-seg a[aria-current] {
+  color: var(--dh-fg); background: var(--dh-raised);
+  box-shadow: 0 0 0 0.5px var(--dh-edge), 0 1px 2px rgb(0 0 0 / 0.12);
+}
+.wb-ov .wb-table td.wb-r, .wb-ov .wb-table th.wb-r { text-align: right; white-space: nowrap; }
+.wb-ov .wb-table td { white-space: nowrap; }
+.wb-ov .wb-table td.wb-wrap { white-space: normal; min-width: 10em; }
+.wb-ov .wb-figs { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+@media (max-width: 480px) {
+  .wb-ov .wb-figs .wb-stat-value { font-size: 1.3rem; }
+  .wb-ov .wb-figs .wb-card { padding: 14px; }
+}
+.wb-ov, .wb-ov > *, .wb-ov .wb-stack > * { min-width: 0; }
+.wb-ov .wb-card-head h2 { white-space: nowrap; }
+.wb-ov .wb-card-head { flex-wrap: wrap; }
+@media (max-width: 640px) {
+  .wb-ov .wb-table thead { display: none; }
+  .wb-ov .wb-table, .wb-ov .wb-table tbody { display: block; }
+  .wb-ov .wb-table tr {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; padding: 12px 14px;
+    border-bottom: 1px solid var(--dh-edge);
+  }
+  .wb-ov .wb-table tr:last-child { border-bottom: 0; }
+  .wb-ov .wb-table td, .wb-ov .wb-table td.wb-r { display: grid; gap: 1px; padding: 0; border: 0; text-align: left; }
+  .wb-ov .wb-table td::before { content: attr(data-label); color: var(--dh-faint); font-size: 11.5px; }
+  .wb-ov .wb-table td.wb-wrap { min-width: 0; }
+  .wb-ov .wb-table td > .dh-badge { justify-self: start; }
+}
+.wb-ov .wb-stat-sub { color: var(--dh-faint); font-size: 12.5px; }
+
+/* from app/api/onboarding.py _STYLE */
+.wb-setup-fields { display: grid; gap: 16px 20px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.wb-setup-fields .dh-affix > label { font-size: 13px; line-height: 18px; }
+.wb-help { margin: 0; color: var(--dh-faint); font-size: 12.5px; line-height: 1.45; }
+.wb-setup ul { margin: 4px 0 0; padding-left: 1.1em; }
+.wb-setup .dh-notice > div { min-width: 0; overflow-wrap: anywhere; }
+.wb-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.wb-sample { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--dh-well); overflow-x: auto;
+  font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.wb-setup .dh-field input[type="file"] { width: auto; max-width: 100%; height: auto; padding: 0.55em; font-size: 14px; }
+.wb-setup .dh-stepper { padding: 2px 0; }
+
+/* shared fixes reported by the page lanes */
+a.dh-button { text-decoration: none; }
+.wb-top { flex-wrap: wrap; }
+@media (max-width: 860px) {
+  .wb-top > .wb-row { width: 100%; }
+}
+
+/* pages auto-refresh; entry animations would replay on every reload and hide content mid-fade */
+.dh-timeline li, .dh-alert, .dh-toast, .dh-empty, .dh-stepper li { animation: none !important; }
+
+
+/* ---- black and white premium theme ---- */
+.wb-content h1, .wb-top h1 { letter-spacing: -0.03em; font-weight: 600; }
+
+/* black sidebar: the nav component reads the same tokens, flipped */
+.wb-side {
+  --dh-accent: #ffffff; --dh-on-accent: #0a0a0a; --dh-fg: #fafafa; --dh-bg: #0a0a0a;
+  --dh-muted: #a3a3a3; --dh-faint: #6b6b6b; --dh-edge: #262626; --dh-raised: #171717;
+  background: #0a0a0a; color: #fafafa; border-right: 0;
+}
+.wb-brand-mark { background: #fafafa; color: #0a0a0a; display:grid; place-items:center; }
+.wb-side-foot { border-top-color: #262626; color: #a3a3a3; }
+.wb-side .dh-status { color: #e5e5e5; }
+
+/* phone nav pills in black */
+@media (max-width: 860px) {
+  .wb-phone-nav a[aria-current] { background: #0a0a0a; color: #fff; }
+}
+
+/* buttons: Approve is the solid black primary; Reject keeps red for meaning but stays quiet until pressed */
+.dh-button.wb-good { --dh-accent: #0a0a0a; --dh-on-accent: #fff; }
+.dh-button.wb-bad { --dh-accent: #fff; --dh-on-accent: #b42318; box-shadow: inset 0 0 0 1px rgb(180 35 24 / 0.35); }
+.dh-button.wb-quiet { --dh-accent: #f0f0f0; --dh-on-accent: #0a0a0a; }
+
+/* badges in greyscale; status meaning kept only where it matters (warn/bad) */
+.dh-badge--green { background: #0a0a0a; color: #fff; box-shadow: none; }
+.dh-badge--blue { background: #f0f0f0; color: #0a0a0a; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.08); }
+
+/* chat: neutral paper background, outgoing bubbles in black */
+.wb-chat, .wb-thread { background: #f3f3f3; }
+.wb-bubble[data-dir="out"] { background: #0a0a0a; color: #fafafa; }
+.wb-bubble[data-dir="out"] .wb-bubble-meta { color: #a3a3a3; }
+.wb-bubble[data-kind="approval"] { box-shadow: inset 3px 0 0 #a15c00, 0 1px 1px rgb(0 0 0 / .08); }
+
+/* designs.here dither-wave: a black band behind the page header that breaks into dots and dissolves into the page.
+   It sits at the top of the main column (scrolls with the header) so it meets the black sidebar. */
+.wb-main { position: relative; isolation: isolate; }
+.wb-bg.dh-wave {
+  position: absolute; inset: 0 0 auto 0; z-index: -1; height: 520px; min-height: 0;
+  background: transparent; pointer-events: none;
+  --dh-wave-colour: #0a0a0a;
+}
+.wb-top {
+  position: relative; background: transparent; border-bottom: 0; backdrop-filter: none; color: #fafafa;
+}
+.wb-top h1 { color: #ffffff; }
+.wb-top .wb-faint { color: #a3a3a3; }
+/* loose text in a toolbar row can land on the black band: give it the same light pill as the filters beside it */
+.wb-ov .wb-stack > .wb-row > .wb-muted {
+  background: var(--dh-raised); color: var(--dh-fg); padding: 0.35em 0.8em; border-radius: 999px;
+  box-shadow: var(--wb-shadow); font-size: 13.5px;
+}

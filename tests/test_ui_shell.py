@@ -25,3 +25,16 @@ def test_helpers_escape_their_text():
     assert "&lt;script&gt;" in notice("<script>", "bad") and 'role="alert"' in notice("x", "bad")
     assert "&lt;i&gt;" in empty("<i>", "<i>")
     assert esc(None) == ""
+
+
+def test_status_provider_fills_every_page_footer_and_never_breaks_a_page():
+    from app.web.ui import set_status_provider
+
+    set_status_provider(lambda: '<span class="dh-status" data-state="live">Polling WhatsApp</span>')
+    try:
+        assert "Polling WhatsApp" in page("t", "", active="/logs")
+        assert "explicit" in page("t", "", active="/logs", status="explicit")
+        set_status_provider(lambda: 1 / 0)
+        assert "<main" in page("t", "", active="/logs")
+    finally:
+        set_status_provider(None)

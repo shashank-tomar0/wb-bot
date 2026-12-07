@@ -293,19 +293,6 @@ _FIELDS = (
      "Minutes an approval waits for the owner before it expires."),
 )  # fmt: skip
 
-_STYLE = """<style>
-.wb-setup-fields { display: grid; gap: 16px 20px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
-.wb-setup-fields .dh-affix > label { font-size: 13px; line-height: 18px; }
-.wb-help { margin: 0; color: var(--dh-faint); font-size: 12.5px; line-height: 1.45; }
-.wb-setup ul { margin: 4px 0 0; padding-left: 1.1em; }
-.wb-setup .dh-notice > div { min-width: 0; overflow-wrap: anywhere; }
-.wb-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.wb-sample { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--dh-well); overflow-x: auto;
-  font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
-.wb-setup .dh-field input[type="file"] { width: auto; max-width: 100%; height: auto; padding: 0.55em; font-size: 14px; }
-.wb-setup .dh-stepper { padding: 2px 0; }
-</style>"""
-
 _CHECK = '<i><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.500 6.300 5 8.700l4.500-5.200" /></svg></i>'
 
 
@@ -351,7 +338,7 @@ def _rules_card(values: dict[str, str]) -> str:
 <div class="dh-notice"><div><b>Every action that closes money needs the owner's Approve on WhatsApp, even for an exact
  amount match.</b><ul><li>Invoice close always requires owner approval.</li>
 <li>Write-off always requires owner approval.</li></ul>These are fixed and cannot be changed.</div></div>
-<div><button class="dh-button" type="submit">Save rules</button></div>
+<div><button class="dh-rim-button" type="submit">Save rules</button></div>
 </form></section>"""
 
 
@@ -369,7 +356,7 @@ def _invoices_card() -> str:
  row is invalid. Re-uploading keeps payments already recorded.</p>
 <label class="dh-field"><span>Invoice CSV file</span>
 <input type="file" name="file" accept=".csv,text/csv" required></label>
-<div><button class="dh-button" type="submit">Upload invoices</button></div>
+<div><button class="dh-rim-button" type="submit">Upload invoices</button></div>
 </form></section>"""
 
 
@@ -386,7 +373,7 @@ def _page(
         '<p class="wb-help">Bank statement: after invoices, send the bank\'s CSV statement to the admin upload at '
         '<span class="wb-mono">POST /statements</span>; this page has no form for it yet.</p>'
     )
-    body = f"""{_STYLE}<div class="wb-stack wb-setup" style="gap:20px">
+    body = f"""<div class="wb-stack wb-setup" style="gap:20px">
 <section class="wb-card wb-stack" aria-label="Setup progress">{_stepper(rules_done, invoices_done)}{statement}</section>
 {ui_notice(notice, "good") if notice else ""}
 {_error_notice("Rules not saved. Fix these fields:", rule_errors or [])}
