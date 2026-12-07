@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from app.api.chat import chat_router
 from app.api.dashboard import admin_router
@@ -33,6 +34,7 @@ from app.pipeline import Pipeline
 from app.ports import InvoiceMatcher, Messenger, PaymentExtractor, Store, Transcriber
 from app.replies import Replies
 from app.rules import RuleEngine
+from app.web.ui import STATIC_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -187,6 +189,7 @@ def create_app(settings: Settings | None = None, *, deps: Deps | None = None, do
             health["last_poll"] = last.isoformat() if last else None
         return health
 
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     app.include_router(twilio_router(pipeline, settings))
     admin = {
         "admin_token": admin_token,

@@ -1,0 +1,31 @@
+/* text-field: from designs.here (https://designs.here/designs/text-field/), used under its licence. Do not edit; recolour via --dh-* variables. */
+.dh-field {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.45em;
+  color: var(--dh-fg, #171717);
+  font-size: 1em;
+  text-align: left;
+}
+.dh-field span {
+  font-size: 0.85em;
+  color: var(--dh-muted, #5c5c5c);
+}
+.dh-field input {
+  width: 15em;
+  height: 2.6em;
+  padding: 0 0.85em;
+  border: 0;
+  border-radius: 0.65em;
+  background: var(--dh-well, #ededeb);
+  color: inherit;
+  font: inherit;
+  outline: none;
+  transition: box-shadow 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.dh-field input::placeholder {
+  color: var(--dh-faint, #8a8a8a);
+}
+.dh-field input:focus-visible {
+  box-shadow: 0 0 0 2px var(--dh-faint, #8a8a8a);
+}

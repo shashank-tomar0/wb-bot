@@ -1,0 +1,42 @@
+/* notice: from designs.here (https://designs.here/designs/notice/), used under its licence. Do not edit; recolour via --dh-* variables. */
+.dh-notice-stack {
+  display: grid;
+  gap: 0.4em;
+  width: 18em;
+  max-width: 100%;
+}
+.dh-notice {
+  --hue: #8a8a8a;
+  display: flex;
+  gap: 0.65em;
+  margin: 0;
+  padding: 0.55em 0.8em;
+  border-radius: 0.6em;
+  background: var(--dh-well, #ededeb);
+  color: var(--dh-muted, #5c5c5c);
+  font-size: 0.875em;
+  line-height: 1.45;
+  text-align: left;
+}
+.dh-notice::before {
+  content: "";
+  flex: none;
+  width: 0.45em;
+  height: 0.45em;
+  margin-top: 0.5em;
+  border-radius: 50%;
+  background: var(--hue);
+}
+.dh-notice b {
+  color: var(--dh-fg, #171717);
+  font-weight: 500;
+}
+.dh-notice[data-kind="good"] {
+  --hue: #1fa750;
+}
+.dh-notice[data-kind="warn"] {
+  --hue: #e39b0b;
+}
+.dh-notice[data-kind="bad"] {
+  --hue: #d92d20;
+}
