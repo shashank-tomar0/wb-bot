@@ -102,13 +102,10 @@ h2 { font-size: 1.05rem; font-weight: 600; }
 .wb-table tr:last-child td { border-bottom: 0; }
 .wb-table tbody tr:hover { background: color-mix(in srgb, var(--dh-accent) 4%, transparent); }
 
-/* buttons beyond the dh-button base: variants used across pages */
+/* button rows: rim buttons from designs.here, laid out side by side */
 .wb-btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .wb-btn-row form { margin: 0; }
-.dh-button.wb-good { --dh-accent: var(--wb-good); }
-.dh-button.wb-bad { --dh-accent: var(--wb-bad); }
-.dh-button.wb-quiet { --dh-accent: var(--dh-well); --dh-on-accent: var(--dh-fg); }
-.dh-button.wb-big { font-size: 16px; min-height: 44px; }
+.dh-rim-button.wb-big { font-size: 16px; height: 2.9em; }
 
 /* forms */
 .wb-form { display: grid; gap: 14px; }
@@ -163,7 +160,6 @@ background:var(--dh-well);color:inherit;font:inherit;resize:vertical}
 .wb-composer textarea:focus-visible{outline:2px solid var(--dh-faint)}
 .wb-composer input[type=file]{flex:1 1 14em;min-width:0;font-size:13px;color:var(--dh-muted)}
 .wb-composer p{margin:0}
-a.dh-button{text-decoration:none}
 .dh-alert{animation:none}
 
 /* from app/api/dashboard.py APPROVALS_STYLE */
@@ -172,9 +168,8 @@ a.dh-button{text-decoration:none}
 .wb-decision h2{font-size:1.15rem}
 .wb-amounts{display:flex;flex-wrap:wrap;gap:12px 32px}
 .wb-decision .wb-btn-row form{flex:1 1 160px}
-.wb-decision .wb-btn-row .dh-button{width:100%;justify-content:center}
-.wb-top a.dh-button{text-decoration:none}
-.wb-inbox{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.wb-decision .wb-btn-row .dh-rim-button{width:100%;justify-content:center}
+.wb-top .wb-inbox{list-style:none;margin:0;padding:0;display:grid;gap:10px}
 .wb-inbox li{padding-bottom:10px;border-bottom:1px solid var(--dh-edge)}
 .wb-inbox li:last-child{border-bottom:0;padding-bottom:0}
 .wb-inbox pre{margin:2px 0 0;font:inherit;font-size:14px;color:var(--dh-muted);white-space:pre-wrap;
@@ -198,7 +193,6 @@ overflow-wrap:anywhere;font-size:12px}
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0;
 }
 .wb-ov .dh-timeline .dh-timeline-text { overflow-wrap: anywhere; }
-.wb-ov a.dh-button { text-decoration: none; }
 .wb-ov .wb-cols {
   display: grid; gap: 20px; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start;
 }
@@ -256,7 +250,6 @@ overflow-wrap:anywhere;font-size:12px}
 .wb-setup .dh-stepper { padding: 2px 0; }
 
 /* shared fixes reported by the page lanes */
-a.dh-button { text-decoration: none; }
 .wb-top { flex-wrap: wrap; }
 @media (max-width: 860px) {
   .wb-top > .wb-row { width: 100%; }

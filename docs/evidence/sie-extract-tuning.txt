@@ -1,0 +1,32 @@
+gliner_multi-v2.1 orig None | maine 15000 bhej diya for invoice 2234 -> [] None
+gliner_multi-v2.1 orig None | Paid Rs 12,000 via UPI ref 412345678901  -> [('amount', 'Rs 12,000', 0.76), ('UPI reference', '412345678901', 0.72)] None
+gliner_multi-v2.1 orig None | Rajesh ne 8000 bheja -> [('payer name', 'Rajesh', 0.52), ('amount', '8000 bheja', 0.63)] None
+gliner_multi-v2.1 orig None | bhai 20k transfer kar diye, Sharma Trade -> [('amount', '20k', 0.84)] None
+gliner_multi-v2.1 orig {'threshold': 0.2} | maine 15000 bhej diya for invoice 2234 -> [('amount', 'maine', 0.34), ('amount', '15000 bhej diya', 0.4), ('invoice number', 'invoice 2234', 0.43)] None
+gliner_multi-v2.1 orig {'threshold': 0.2} | Paid Rs 12,000 via UPI ref 412345678901  -> [('amount', 'Rs 12,000', 0.76), ('UPI reference', 'UPI', 0.3), ('UPI reference', '412345678901', 0.72), ('UPI reference', 'INV-2250', 0.4)] None
+gliner_multi-v2.1 orig {'threshold': 0.2} | Rajesh ne 8000 bheja -> [('payer name', 'Rajesh', 0.52), ('amount', '8000 bheja', 0.63)] None
+gliner_multi-v2.1 orig {'threshold': 0.2} | bhai 20k transfer kar diye, Sharma Trade -> [('amount', '20k', 0.84), ('payer name', 'Sharma Traders', 0.5)] None
+gliner_multi-v2.1 rich None | maine 15000 bhej diya for invoice 2234 -> [('money amount', '15000 bhej diya', 0.5), ('invoice number', 'invoice 2234', 0.55)] None
+gliner_multi-v2.1 rich None | Paid Rs 12,000 via UPI ref 412345678901  -> [('money amount', 'Rs 12,000', 0.75), ('UPI transaction reference number', '412345678901', 0.58)] None
+gliner_multi-v2.1 rich None | Rajesh ne 8000 bheja -> [('person or company name', 'Rajesh', 0.77), ('money amount', '8000 bheja', 0.52)] None
+gliner_multi-v2.1 rich None | bhai 20k transfer kar diye, Sharma Trade -> [('money amount', '20k', 0.76), ('person or company name', 'Sharma Traders', 0.8)] None
+gliner_multi-v2.1 rich {'threshold': 0.2} | maine 15000 bhej diya for invoice 2234 -> [('money amount', 'maine', 0.21), ('money amount', '15000 bhej diya', 0.5), ('invoice number', 'invoice 2234', 0.55)] None
+gliner_multi-v2.1 rich {'threshold': 0.2} | Paid Rs 12,000 via UPI ref 412345678901  -> [('money amount', 'Rs 12,000', 0.75), ('UPI transaction reference number', '412345678901', 0.58), ('UPI transaction reference number', 'INV-2250', 0.5)] None
+gliner_multi-v2.1 rich {'threshold': 0.2} | Rajesh ne 8000 bheja -> [('person or company name', 'Rajesh', 0.77), ('money amount', '8000 bheja', 0.52)] None
+gliner_multi-v2.1 rich {'threshold': 0.2} | bhai 20k transfer kar diye, Sharma Trade -> [('money amount', '20k', 0.76), ('person or company name', 'Sharma Traders', 0.8)] None
+gliner2-large-v1 orig None | maine 15000 bhej diya for invoice 2234 -> [('amount', '15000', 1.0), ('invoice number', '2234', 1.0)] None
+gliner2-large-v1 orig None | Paid Rs 12,000 via UPI ref 412345678901  -> [('amount', 'Rs 12,000', 1.0), ('UPI reference', '412345678901', 1.0), ('invoice number', 'INV-2250', 0.99)] None
+gliner2-large-v1 orig None | Rajesh ne 8000 bheja -> [('payer name', 'Rajesh', 1.0), ('amount', '8000', 1.0)] None
+gliner2-large-v1 orig None | bhai 20k transfer kar diye, Sharma Trade -> [('amount', '20k', 1.0), ('payer name', 'Sharma Traders', 1.0)] None
+gliner2-large-v1 orig {'threshold': 0.2} | maine 15000 bhej diya for invoice 2234 -> [('payer name', 'maine', 0.45), ('amount', '15000', 1.0), ('invoice number', '2234', 1.0)] None
+gliner2-large-v1 orig {'threshold': 0.2} | Paid Rs 12,000 via UPI ref 412345678901  -> [('amount', 'Rs 12,000', 1.0), ('UPI reference', '412345678901', 1.0), ('invoice number', 'INV-2250', 0.99)] None
+gliner2-large-v1 orig {'threshold': 0.2} | Rajesh ne 8000 bheja -> [('payer name', 'Rajesh', 1.0), ('amount', '8000', 1.0)] None
+gliner2-large-v1 orig {'threshold': 0.2} | bhai 20k transfer kar diye, Sharma Trade -> [('amount', '20k', 1.0), ('payer name', 'Sharma Traders', 1.0)] None
+gliner2-large-v1 rich None | maine 15000 bhej diya for invoice 2234 -> [('money amount', '15000', 0.99), ('invoice number', '2234', 1.0)] None
+gliner2-large-v1 rich None | Paid Rs 12,000 via UPI ref 412345678901  -> [('money amount', 'Rs 12,000', 1.0), ('UPI transaction reference number', '412345678901', 1.0), ('invoice number', 'INV-2250', 0.99)] None
+gliner2-large-v1 rich None | Rajesh ne 8000 bheja -> [('person or company name', 'Rajesh', 1.0), ('money amount', '8000', 1.0)] None
+gliner2-large-v1 rich None | bhai 20k transfer kar diye, Sharma Trade -> [('money amount', '20k', 1.0), ('person or company name', 'Sharma Traders', 1.0)] None
+gliner2-large-v1 rich {'threshold': 0.2} | maine 15000 bhej diya for invoice 2234 -> [('person or company name', 'maine', 0.34), ('money amount', '15000', 0.99), ('invoice number', '2234', 1.0)] None
+gliner2-large-v1 rich {'threshold': 0.2} | Paid Rs 12,000 via UPI ref 412345678901  -> [('money amount', 'Rs 12,000', 1.0), ('UPI transaction reference number', '412345678901', 1.0), ('invoice number', 'INV-2250', 0.99)] None
+gliner2-large-v1 rich {'threshold': 0.2} | Rajesh ne 8000 bheja -> [('person or company name', 'Rajesh', 1.0), ('money amount', '8000', 1.0)] None
+gliner2-large-v1 rich {'threshold': 0.2} | bhai 20k transfer kar diye, Sharma Trade -> [('money amount', '20k', 1.0), ('person or company name', 'Sharma Traders', 1.0)] None

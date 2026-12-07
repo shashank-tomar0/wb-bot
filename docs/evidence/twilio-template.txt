@@ -1,0 +1,2 @@
+    raise self.exception(method, uri, response, "Unable to create record")
+twilio.base.exceptions.TwilioRestException: HTTP 401 error: Unable to create record: This feature is not available on a Trial account. Please upgrade your account to gain access.

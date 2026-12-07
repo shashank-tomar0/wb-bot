@@ -1,0 +1,160 @@
+[live: real SIE; WhatsApp messages printed, not sent] Mode: live: real SIE; WhatsApp messages printed, not sent
+[live: real SIE; WhatsApp messages printed, not sent] Setup: rules from demo/data/rules.json and invoices from demo/data/invoices.csv via /onboarding.
+[live: real SIE; WhatsApp messages printed, not sent] Setup: owner uploads demo/data/statement.csv to POST /statements (admin token).
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to owner +919800000000 (approval buttons):
+[live: real SIE; WhatsApp messages printed, not sent]       Approval needed: Mark paid
+[live: real SIE; WhatsApp messages printed, not sent]       Customer: Meera General Stores
+[live: real SIE; WhatsApp messages printed, not sent]       Invoice: INV-2250 (balance ₹12,000, due 05 Nov 2026)
+[live: real SIE; WhatsApp messages printed, not sent]       Amount: ₹12,000
+[live: real SIE; WhatsApp messages printed, not sent]       Rule applied: exact_match_close
+[live: real SIE; WhatsApp messages printed, not sent]       Reason: Paid 12000.00 equals balance 12000.00 on INV-2250.
+[live: real SIE; WhatsApp messages printed, not sent]       Customer said: "UPI/412345678901/MEERA GEN STR/okaxis/Payment"
+[live: real SIE; WhatsApp messages printed, not sent]       Reply Approve, Reject or Needs info.
+[live: real SIE; WhatsApp messages printed, not sent]       [buttons: Approve | Reject | Needs info] ref apr_95a9a5c94c5b
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to owner +919800000000 (approval buttons):
+[live: real SIE; WhatsApp messages printed, not sent]       Approval needed: Mark partial
+[live: real SIE; WhatsApp messages printed, not sent]       Customer: Patel Provisions
+[live: real SIE; WhatsApp messages printed, not sent]       Invoice: INV-2270 (balance ₹9,750, due 18 Nov 2026)
+[live: real SIE; WhatsApp messages printed, not sent]       Amount: ₹4,000
+[live: real SIE; WhatsApp messages printed, not sent]       Rule applied: partial_payment_hold
+[live: real SIE; WhatsApp messages printed, not sent]       Reason: Paid 4000.00 of balance 9750.00 on INV-2270; 5750.00 remains, holding for approval.
+[live: real SIE; WhatsApp messages printed, not sent]       Reminder tone: friendly
+[live: real SIE; WhatsApp messages printed, not sent]       Customer said: "UPI/409876543210/PATEL PROV/ybl/inv 2270"
+[live: real SIE; WhatsApp messages printed, not sent]       Reply Approve, Reject or Needs info.
+[live: real SIE; WhatsApp messages printed, not sent]       [buttons: Approve | Reject | Needs info] ref apr_e72a0b18473c
+[live: real SIE; WhatsApp messages printed, not sent] Setup: 2 credit rows stored, 0 rows skipped, 2 owner approvals opened from statement rows.
+[live: real SIE; WhatsApp messages printed, not sent]   SIE calls: encode, encode, score, encode, encode, score
+[live: real SIE; WhatsApp messages printed, not sent]
+[live: real SIE; WhatsApp messages printed, not sent] === Case 1: Text, Hindi: amount plus a partial invoice reference
+[live: real SIE; WhatsApp messages printed, not sent]   IN from customer +919811111111 (text): नमस्ते, मैंने 15000 रुपये भेज दिए हैं, बिल 2234 का
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to owner +919800000000 (approval buttons):
+[live: real SIE; WhatsApp messages printed, not sent]       Approval needed: Mark paid
+[live: real SIE; WhatsApp messages printed, not sent]       Customer: Rajesh Traders
+[live: real SIE; WhatsApp messages printed, not sent]       Invoice: INV-2234 (balance ₹15,000, due 20 Nov 2026)
+[live: real SIE; WhatsApp messages printed, not sent]       Amount: ₹15,000
+[live: real SIE; WhatsApp messages printed, not sent]       Rule applied: exact_match_close
+[live: real SIE; WhatsApp messages printed, not sent]       Reason: Paid 15000.00 equals balance 15000.00 on INV-2234.
+[live: real SIE; WhatsApp messages printed, not sent]       Customer said: "नमस्ते, मैंने 15000 रुपये भेज दिए हैं, बिल 2234 का"
+[live: real SIE; WhatsApp messages printed, not sent]       Reply Approve, Reject or Needs info.
+[live: real SIE; WhatsApp messages printed, not sent]       [buttons: Approve | Reject | Needs info] ref apr_9969144316c5
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to customer +919811111111 (text):
+[live: real SIE; WhatsApp messages printed, not sent]       नमस्ते Rajesh Traders जी, आपका मैसेज मिल गया है, धन्यवाद। हम डिटेल की जाँच कर रहे हैं और जल्द ही कन्फ़र्म कर देंगे।
+[live: real SIE; WhatsApp messages printed, not sent]   IN from owner +919800000000: taps Approve on apr_9969144316c5
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to customer +919811111111 (text):
+[live: real SIE; WhatsApp messages printed, not sent]       नमस्ते Rajesh Traders जी, बिल INV-2234 के लिए ₹15,000 का पेमेंट मिल गया है। इस बिल का पूरा हिसाब चुकता हो गया है और बिल बंद कर दिया गया है। धन्यवाद!
+[live: real SIE; WhatsApp messages printed, not sent]   LOG steps: extract, match, decide, approval_requested, customer_reply, payment_applied, customer_reply
+[live: real SIE; WhatsApp messages printed, not sent]   SIE calls: extract(text)
+[live: real SIE; WhatsApp messages printed, not sent]
+[live: real SIE; WhatsApp messages printed, not sent] === Case 2: Voice note, Hindi: transcribed, extracted, matched by the spoken invoice number
+[live: real SIE; WhatsApp messages printed, not sent]   IN from customer +919822222222 (voice note hindi_tts_payment.ogg, sent to SIE)
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to owner +919800000000 (approval buttons):
+[live: real SIE; WhatsApp messages printed, not sent]       Approval needed: Mark paid
+[live: real SIE; WhatsApp messages printed, not sent]       Customer: Gupta Kirana Store
+[live: real SIE; WhatsApp messages printed, not sent]       Invoice: INV-2241 (balance ₹8,500, due 15 Nov 2026)
+[live: real SIE; WhatsApp messages printed, not sent]       Amount: ₹8,500
+[live: real SIE; WhatsApp messages printed, not sent]       Rule applied: exact_match_close
+[live: real SIE; WhatsApp messages printed, not sent]       Reason: Paid 8500.00 equals balance 8500.00 on INV-2241.
+[live: real SIE; WhatsApp messages printed, not sent]       Customer said: "मैंने invoice 2-2-4-1 के लिए 8,500 रुपये भीज दिये हैं।"
+[live: real SIE; WhatsApp messages printed, not sent]       Reply Approve, Reject or Needs info.
+[live: real SIE; WhatsApp messages printed, not sent]       [buttons: Approve | Reject | Needs info] ref apr_f49ef98875af
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to customer +919822222222 (text):
+[live: real SIE; WhatsApp messages printed, not sent]       नमस्ते Gupta Kirana Store जी, आपका मैसेज मिल गया है, धन्यवाद। हम डिटेल की जाँच कर रहे हैं और जल्द ही कन्फ़र्म कर देंगे।
+[live: real SIE; WhatsApp messages printed, not sent]   IN from owner +919800000000: taps Approve on apr_f49ef98875af
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to customer +919822222222 (text):
+[live: real SIE; WhatsApp messages printed, not sent]       नमस्ते Gupta Kirana Store जी, बिल INV-2241 के लिए ₹8,500 का पेमेंट मिल गया है। इस बिल का पूरा हिसाब चुकता हो गया है और बिल बंद कर दिया गया है। धन्यवाद!
+[live: real SIE; WhatsApp messages printed, not sent]   LOG steps: transcribe, extract, match, decide, approval_requested, customer_reply, payment_applied, customer_reply
+[live: real SIE; WhatsApp messages printed, not sent]   SIE calls: extract(audio), extract(text)
+[live: real SIE; WhatsApp messages printed, not sent]
+[live: real SIE; WhatsApp messages printed, not sent] === Case 3: UPI ref only, English: the ref supersedes the bank-row approval, one approve, customer confirmed
+[live: real SIE; WhatsApp messages printed, not sent]   IN from customer +919833333333 (upi_ref): UPI ref 412345678901
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to owner +919800000000 (approval buttons):
+[live: real SIE; WhatsApp messages printed, not sent]       Approval needed: Mark paid
+[live: real SIE; WhatsApp messages printed, not sent]       Customer: Meera General Stores
+[live: real SIE; WhatsApp messages printed, not sent]       Invoice: INV-2250 (balance ₹12,000, due 05 Nov 2026)
+[live: real SIE; WhatsApp messages printed, not sent]       Amount: ₹12,000
+[live: real SIE; WhatsApp messages printed, not sent]       Rule applied: exact_match_close
+[live: real SIE; WhatsApp messages printed, not sent]       Reason: Paid 12000.00 equals balance 12000.00 on INV-2250.
+[live: real SIE; WhatsApp messages printed, not sent]       Bank statement: ₹12,000 (verified)
+[live: real SIE; WhatsApp messages printed, not sent]       Customer said: "UPI ref 412345678901"
+[live: real SIE; WhatsApp messages printed, not sent]       Reply Approve, Reject or Needs info.
+[live: real SIE; WhatsApp messages printed, not sent]       [buttons: Approve | Reject | Needs info] ref apr_a0a8f9aceeb5
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to customer +919833333333 (text):
+[live: real SIE; WhatsApp messages printed, not sent]       Hi Meera General Stores, thank you for your message. We are checking the details and will confirm shortly.
+[live: real SIE; WhatsApp messages printed, not sent]   IN from owner +919800000000: taps Approve on apr_a0a8f9aceeb5
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to customer +919833333333 (text):
+[live: real SIE; WhatsApp messages printed, not sent]       Hi Meera General Stores, we have received ₹12,000 for invoice INV-2250. This invoice is now fully paid and closed. Thank you for your business!
+[live: real SIE; WhatsApp messages printed, not sent]   LOG steps: extract, match, decide, extract, match, decide, approval_requested, approval_superseded, customer_reply, payment_applied, customer_reply
+[live: real SIE; WhatsApp messages printed, not sent]   SIE calls: extract(text), encode, encode, score, encode, encode, score
+[live: real SIE; WhatsApp messages printed, not sent]   UPI ref 412345678901 over the whole run: live_approvals 1, payments 1
+[live: real SIE; WhatsApp messages printed, not sent]   superseded approval for the ref: rejected by system (customer_identified)
+[live: real SIE; WhatsApp messages printed, not sent]   customer confirmed after Approve: yes
+[live: real SIE; WhatsApp messages printed, not sent]
+[live: real SIE; WhatsApp messages printed, not sent] === Case 4: Asks: one owner runs Sharma Traders and Sharma Trading Co, the reply names only their two invoices
+[live: real SIE; WhatsApp messages printed, not sent]   IN from customer +919844444444 (text): Sharma ji ki taraf se 20000 bhej diya hai
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to customer +919844444444 (text):
+[live: real SIE; WhatsApp messages printed, not sent]       Namaste, ₹20,000 ka payment mil gaya hai, dhanyavaad. Aapke naam par ek se zyada bill open hain (INV-2255, INV-2256). Kripya bataiye yeh payment kis bill ka hai?
+[live: real SIE; WhatsApp messages printed, not sent]   LOG steps: extract, match, decide, customer_reply
+[live: real SIE; WhatsApp messages printed, not sent]   SIE calls: extract(text), encode, encode, score
+[live: real SIE; WhatsApp messages printed, not sent]
+[live: real SIE; WhatsApp messages printed, not sent] === Case 4b: Asks: unknown sender says 'Sharma'; the reply asks for the invoice number and names no invoice
+[live: real SIE; WhatsApp messages printed, not sent]   IN from customer +919877700001 (text): Sharma ji ki taraf se 20000 bhej diya hai
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to customer +919877700001 (text):
+[live: real SIE; WhatsApp messages printed, not sent]       Namaste, ₹20,000 ka payment mil gaya hai, dhanyavaad. Kripya bill number bata dijiye, taaki hum sahi bill mein entry kar sakein.
+[live: real SIE; WhatsApp messages printed, not sent]   LOG steps: extract, match, decide, customer_reply
+[live: real SIE; WhatsApp messages printed, not sent]   SIE calls: extract(text), encode, encode, score
+[live: real SIE; WhatsApp messages printed, not sent]
+[live: real SIE; WhatsApp messages printed, not sent] === Case 5: Holds back: partial payment, owner rejects, invoice stays open
+[live: real SIE; WhatsApp messages printed, not sent]   IN from customer +919855555555 (text): Hi, Bansal Agencies here. Paid 5000 today against INV-2262, rest next week.
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to owner +919800000000 (approval buttons):
+[live: real SIE; WhatsApp messages printed, not sent]       Approval needed: Mark partial
+[live: real SIE; WhatsApp messages printed, not sent]       Customer: Bansal Agencies
+[live: real SIE; WhatsApp messages printed, not sent]       Invoice: INV-2262 (balance ₹18,000, due 01 Nov 2026)
+[live: real SIE; WhatsApp messages printed, not sent]       Amount: ₹5,000
+[live: real SIE; WhatsApp messages printed, not sent]       Rule applied: partial_payment_hold
+[live: real SIE; WhatsApp messages printed, not sent]       Reason: Paid 5000.00 of balance 18000.00 on INV-2262; 13000.00 remains, holding for approval.
+[live: real SIE; WhatsApp messages printed, not sent]       Reminder tone: friendly
+[live: real SIE; WhatsApp messages printed, not sent]       Customer said: "Hi, Bansal Agencies here. Paid 5000 today against INV-2262, rest next week."
+[live: real SIE; WhatsApp messages printed, not sent]       Reply Approve, Reject or Needs info.
+[live: real SIE; WhatsApp messages printed, not sent]       [buttons: Approve | Reject | Needs info] ref apr_208f97a53ea6
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to customer +919855555555 (text):
+[live: real SIE; WhatsApp messages printed, not sent]       Hi Bansal Agencies, thank you for your message. We are checking the details and will confirm shortly.
+[live: real SIE; WhatsApp messages printed, not sent]   IN from owner +919800000000: taps Reject on apr_208f97a53ea6
+[live: real SIE; WhatsApp messages printed, not sent]   (no outgoing message: the approval is held and the invoice is unchanged)
+[live: real SIE; WhatsApp messages printed, not sent]   LOG steps: extract, match, decide, approval_requested, customer_reply, approval_held
+[live: real SIE; WhatsApp messages printed, not sent]   SIE calls: extract(text)
+[live: real SIE; WhatsApp messages printed, not sent]
+[live: real SIE; WhatsApp messages printed, not sent] === Case 6: Bank vs customer amount conflict: customer says 3,500, the bank row shows 4,000
+[live: real SIE; WhatsApp messages printed, not sent]   IN from customer +919866666666 (text): Patel Provisions here, paid 3500 for INV-2270, UPI ref 409876543210
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to owner +919800000000 (approval buttons):
+[live: real SIE; WhatsApp messages printed, not sent]       Approval needed: Flag mismatch
+[live: real SIE; WhatsApp messages printed, not sent]       Customer: Patel Provisions
+[live: real SIE; WhatsApp messages printed, not sent]       Invoice: INV-2270 (balance ₹9,750, due 18 Nov 2026)
+[live: real SIE; WhatsApp messages printed, not sent]       Amount: ₹4,000
+[live: real SIE; WhatsApp messages printed, not sent]       Rule applied: statement_amount_conflict
+[live: real SIE; WhatsApp messages printed, not sent]       Reason: Customer said 3500.00 but the bank statement shows 4000.00 for INV-2270 (balance 9750.00).
+[live: real SIE; WhatsApp messages printed, not sent]       Bank statement: ₹4,000 (verified)
+[live: real SIE; WhatsApp messages printed, not sent]       Customer said ₹3,500
+[live: real SIE; WhatsApp messages printed, not sent]       Customer said: "Patel Provisions here, paid 3500 for INV-2270, UPI ref 409876543210"
+[live: real SIE; WhatsApp messages printed, not sent]       Reply Approve, Reject or Needs info.
+[live: real SIE; WhatsApp messages printed, not sent]       [buttons: Approve | Reject | Needs info] ref apr_923036c64949
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to owner +919800000000 (text):
+[live: real SIE; WhatsApp messages printed, not sent]       Approval apr_e72a0b18473c was replaced by apr_923036c64949 for UPI ref 409876543210: customer said ₹3,500, bank statement shows ₹4,000.
+[live: real SIE; WhatsApp messages printed, not sent]   OUT to customer +919866666666 (text):
+[live: real SIE; WhatsApp messages printed, not sent]       Hi Patel Provisions, thank you for your message. We are checking the details and will confirm shortly.
+[live: real SIE; WhatsApp messages printed, not sent]   LOG steps: extract, match, decide, extract, match, decide, approval_requested, approval_superseded, customer_reply
+[live: real SIE; WhatsApp messages printed, not sent]   SIE calls: extract(text)
+[live: real SIE; WhatsApp messages printed, not sent]   UPI ref 409876543210 over the whole run: pending 1, payments 0
+[live: real SIE; WhatsApp messages printed, not sent]
+[live: real SIE; WhatsApp messages printed, not sent] === Summary
+[live: real SIE; WhatsApp messages printed, not sent] | Case | Input   | Lang     | Matched  | Conf | Rule                      | Owner   | Approval | Invoice after                | Reply    | SIE calls                        | Result |
+[live: real SIE; WhatsApp messages printed, not sent] |------|---------|----------|----------|------|---------------------------|---------|----------|------------------------------|----------|----------------------------------|--------|
+[live: real SIE; WhatsApp messages printed, not sent] | 1    | text    | hi       | INV-2234 | 1.00 | exact_match_close         | approve | approved | INV-2234 paid                | hi       | extract(text)                    | OK     |
+[live: real SIE; WhatsApp messages printed, not sent] | 2    | voice   | hi       | INV-2241 | 1.00 | exact_match_close         | approve | approved | INV-2241 paid                | hi       | extract(audio) extract(text)     | OK     |
+[live: real SIE; WhatsApp messages printed, not sent] | 3    | upi_ref | en       | INV-2250 | 1.00 | exact_match_close         | approve | approved | INV-2250 paid                | en       | extract(text) encode x4 score x2 | OK     |
+[live: real SIE; WhatsApp messages printed, not sent] | 4    | text    | hinglish | (asks)   | 1.00 | low_confidence_ask        |         | none     | INV-2255 open, INV-2256 open | hinglish | extract(text) encode x2 score    | OK     |
+[live: real SIE; WhatsApp messages printed, not sent] | 4b   | text    | hinglish | (asks)   | 1.00 | low_confidence_ask        |         | none     | INV-2255 open, INV-2256 open | hinglish | extract(text) encode x2 score    | OK     |
+[live: real SIE; WhatsApp messages printed, not sent] | 5    | text    | en       | INV-2262 | 1.00 | partial_payment_hold      | reject  | rejected | INV-2262 open                | en       | extract(text)                    | OK     |
+[live: real SIE; WhatsApp messages printed, not sent] | 6    | text    | en       | INV-2270 | 1.00 | statement_amount_conflict |         | pending  | INV-2270 open                | en       | extract(text)                    | OK     |
+[live: real SIE; WhatsApp messages printed, not sent]
+[live: real SIE; WhatsApp messages printed, not sent] 57 log records written to demo/out/log.json
+[live: real SIE; WhatsApp messages printed, not sent] All cases match the expected outcomes.

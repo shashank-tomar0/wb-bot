@@ -56,10 +56,10 @@ same in all three modes.
 
 Poll mode exists because of the Twilio trial account used for this build. On that account:
 
-- REST sends are rejected with `HTTP 400 ... ContentSid Required` (`.prove-it/twilio-send-test.txt`, line 24).
+- REST sends are rejected with `HTTP 400 ... ContentSid Required` (`docs/evidence/twilio-send-test.txt`, line 24).
 - The trial sender (`whatsapp:+17372508034`, joined with `join twilio-trial`) has no setting for an inbound webhook, so
   `twilio_trial` mode cannot receive anything either.
-- The REST API does list the messages a phone sends to the trial sender (`.prove-it/twilio-inbound.txt`, line 2).
+- The REST API does list the messages a phone sends to the trial sender (`docs/evidence/twilio-inbound.txt`, line 2).
 
 So in poll mode a judge sends real WhatsApp messages (text or voice note) from their phone to the trial sender. The
 poller picks them up within a few seconds and the pipeline handles them. The bot's replies and the owner's approval
@@ -81,10 +81,10 @@ not been run against a paid account in this project.
 | Shortlist open invoices for a payment | `encode`, then cosine similarity | `BAAI/bge-m3` (`SIE_EMBED_MODEL`) | `app/sie/matcher.py`, `SieMatcher._shortlist` |
 | Rank the shortlist and give a confidence | `score` | `Qwen/Qwen3-Reranker-0.6B` (`SIE_RERANK_MODEL`) | `app/sie/matcher.py`, `SieMatcher._rerank` |
 
-Why these models: `BAAI/bge-reranker-v2-m3` is not served on SIE Serverless (`.prove-it/sie-probe.txt`, line 4:
+Why these models: `BAAI/bge-reranker-v2-m3` is not served on SIE Serverless (`docs/evidence/sie-probe.txt`, line 4:
 `Model 'BAAI/bge-reranker-v2-m3' not found`), so the reranker is `Qwen/Qwen3-Reranker-0.6B`.
 On `maine 15000 bhej diya for invoice 2234`, `urchade/gliner_multi-v2.1` returned no entities and
-`fastino/gliner2-large-v1` returned the amount and the invoice number (`.prove-it/sie-extract-tuning.txt`, lines 1
+`fastino/gliner2-large-v1` returned the amount and the invoice number (`docs/evidence/sie-extract-tuning.txt`, lines 1
 and 17), so extraction uses `fastino/gliner2-large-v1`. Whisper was picked for speech because Parakeet has no Hindi.
 
 Why each one carries weight:
@@ -122,7 +122,7 @@ uv run uvicorn app.main:app --port 8000
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Twilio account. The token also verifies webhook signatures |
 | `TWILIO_WHATSAPP_FROM` | Sender, default the sandbox `whatsapp:+14155238886`. The trial sender is `whatsapp:+17372508034` |
 | `TWILIO_APPROVAL_CONTENT_SID` | `HX...` sid of the approval button template from `uv run python -m scripts.create_approval_template`. Empty means a text prompt |
-| `WHATSAPP_MODE` | `twilio` (default), `twilio_trial` or `twilio_poll`. Not in `.env.example`, add it by hand |
+| `WHATSAPP_MODE` | `twilio` (default), `twilio_trial` or `twilio_poll`. `.env.example` sets `twilio_poll` |
 | `POLL_INTERVAL_S` | Seconds between polls in `twilio_poll` mode, default 4 |
 | `PUBLIC_BASE_URL` | The public URL of the app, e.g. a cloudflared tunnel. Twilio signs webhooks against it, and an `https://` value makes the admin cookie Secure |
 | `OWNER_PHONE` | Owner's WhatsApp number. Only messages from it count as approvals |
@@ -177,7 +177,7 @@ uv run python demo/run_demo.py --offline   # scripted SIE responses, no keys
 uv run python demo/run_demo.py --live      # real SIE, needs SIE_API_KEY
 ```
 
-Live run, 2026-12-07, real SIE Serverless with the models above (`.prove-it/demo-live-2.txt`, lines 148-160, all
+Live run, 2026-12-07, real SIE Serverless with the models above (`docs/evidence/demo-live-2.txt`, lines 148-160, all
 7 cases OK):
 
 | Case | Input   | Lang     | Matched  | Conf | Rule                      | Owner   | Approval | Invoice after                | Reply    | SIE calls                        | Result |
@@ -191,7 +191,7 @@ Live run, 2026-12-07, real SIE Serverless with the models above (`.prove-it/demo
 | 6    | text    | en       | INV-2270 | 1.00 | statement_amount_conflict |         | pending  | INV-2270 open                | en       | extract(text)                    | OK     |
 
 The offline run gives the same rows except the scripted confidences for case 3 (0.88) and cases 4 and 4b (0.71).
-`.prove-it/` is kept out of git.
+The captured outputs are in `docs/evidence/` (the demo phone number is masked).
 
 - Case 1, Hindi text: `नमस्ते, मैंने 15000 रुपये भेज दिए हैं, बिल 2234 का`. The invoice number matches directly, the
   owner approves, the customer gets a Hindi confirmation.
@@ -212,7 +212,7 @@ The offline run gives the same rows except the scripted confidences for case 3 (
 - Case 6, amount conflict: Patel Provisions says ₹3,500 but the bank row for its UPI ref shows ₹4,000. The owner prompt
   shows both amounts and the approval stays pending.
 
-Other live evidence: `.prove-it/sie-live-extractor.txt`, lines 1-7, has `gliner2-large-v1` returning the expected
+Other live evidence: `docs/evidence/sie-live-extractor.txt`, lines 1-7, has `gliner2-large-v1` returning the expected
 amount, invoice, UPI ref and payer for seven Hindi, Hinglish and English messages. On line 2 (Devanagari, `बिल 2234`)
 the regex fallback filled part of the result. These are single runs on a handful of messages, not an accuracy
 measurement.
