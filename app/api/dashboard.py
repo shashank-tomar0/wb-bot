@@ -315,8 +315,8 @@ def _approvals_page(
         f"{held}</section>"
     )
     actions = (
-        '<a class="dh-button wb-quiet" href="/approvals">Refresh</a>'
-        '<a class="dh-button wb-quiet" href="/logs">Audit log</a>'
+        '<a class="dh-rim-button dh-rim-button--white" href="/approvals">Refresh</a>'
+        '<a class="dh-rim-button dh-rim-button--white" href="/logs">Audit log</a>'
     )
     subtitle = f"{len(pending)} waiting for you" if pending else "All caught up"
     body = f'{message}<div class="wb-stack">{cards}</div>{inbox_html}'

@@ -187,7 +187,7 @@ def _role_badge(who: str) -> str:
 
 
 def _approvals_link() -> str:
-    return '<a class="dh-button wb-quiet" href="/approvals">Approvals</a>'
+    return '<a class="dh-rim-button dh-rim-button--white" href="/approvals">Approvals</a>'
 
 
 def _bubble(line: dict) -> str:
@@ -207,7 +207,7 @@ def _conversation_page(phone: str, lines: list[dict], owner: str, *, live: bool,
     who = _who(phone, owner)
     if live:
         composer = (
-            f'<footer class="wb-composer"><div class="wb-row"><a class="dh-button" href="{url}/send">'
+            f'<footer class="wb-composer"><div class="wb-row"><a class="dh-rim-button" href="{url}/send">'
             f"Type as this {who.lower()} (simulate)</a>"
             '<span class="wb-faint">This page refreshes every 4 seconds.</span></div></footer>'
         )
@@ -216,7 +216,7 @@ def _conversation_page(phone: str, lines: list[dict], owner: str, *, live: bool,
             f'<footer class="wb-composer"><form method="post" action="{url}/send" enctype="multipart/form-data">'
             '<textarea name="body" rows="1" placeholder="Type a message" aria-label="Message" autofocus></textarea>'
             '<input type="file" name="audio" accept="audio/*" aria-label="Voice note (optional)">'
-            '<button class="dh-button">Send</button></form>'
+            '<button class="dh-rim-button">Send</button></form>'
             f'<p class="wb-faint">Sent from the web, marked "(web)". <a href="{url}">Back to the live view</a></p>'
             "</footer>"
         )
@@ -224,7 +224,9 @@ def _conversation_page(phone: str, lines: list[dict], owner: str, *, live: bool,
         f"{_banner()}{ui_notice(notice, 'bad') if notice else ''}"
         f'<div class="wb-chat wb-thread"><div class="wb-lines">{bubbles}</div></div>{composer}'
     )
-    actions = f'<a class="dh-button wb-quiet" href="/chat">&#8249; All conversations</a>{_approvals_link()}'
+    actions = (
+        f'<a class="dh-rim-button dh-rim-button--white" href="/chat">&#8249; All conversations</a>{_approvals_link()}'
+    )
     return _render(phone, body, subtitle=f"{who} · WhatsApp", actions=actions, live=live)
 
 
@@ -239,13 +241,13 @@ def _list_page(rows: list[dict], owner: str) -> str:
         '<form method="get" action="/chat" class="wb-card wb-open">'
         '<label class="dh-field"><span>Open a conversation</span>'
         '<input type="tel" name="phone" placeholder="+91 98111 11111" required></label>'
-        '<button class="dh-button">Open chat</button></form>'
+        '<button class="dh-rim-button">Open chat</button></form>'
     )
     return _render(
         "Conversations",
         f"{_banner()}{listing}{opener}",
         subtitle="WhatsApp messages and the bot's replies",
-        actions=f'<a class="dh-button wb-quiet" href="/chat">Refresh</a>{_approvals_link()}',
+        actions=f'<a class="dh-rim-button dh-rim-button--white" href="/chat">Refresh</a>{_approvals_link()}',
         live=False,
     )
 

@@ -338,7 +338,7 @@ def _rules_card(values: dict[str, str]) -> str:
 <div class="dh-notice"><div><b>Every action that closes money needs the owner's Approve on WhatsApp, even for an exact
  amount match.</b><ul><li>Invoice close always requires owner approval.</li>
 <li>Write-off always requires owner approval.</li></ul>These are fixed and cannot be changed.</div></div>
-<div><button class="dh-button" type="submit">Save rules</button></div>
+<div><button class="dh-rim-button" type="submit">Save rules</button></div>
 </form></section>"""
 
 
@@ -356,7 +356,7 @@ def _invoices_card() -> str:
  row is invalid. Re-uploading keeps payments already recorded.</p>
 <label class="dh-field"><span>Invoice CSV file</span>
 <input type="file" name="file" accept=".csv,text/csv" required></label>
-<div><button class="dh-button" type="submit">Upload invoices</button></div>
+<div><button class="dh-rim-button" type="submit">Upload invoices</button></div>
 </form></section>"""
 
 

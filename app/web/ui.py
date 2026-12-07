@@ -14,8 +14,19 @@ STATIC_DIR = Path(__file__).parent / "static"
 COMPONENTS = (
     "button", "badge", "status-dot", "notice", "alert", "toast", "side-nav", "tabs", "segmented-control",
     "empty-state", "timeline", "stepper", "text-field", "input-affix", "skeleton", "spinner", "progress-bar",
-    "key-chip", "avatar", "grid-beams",
+    "key-chip", "avatar", "dither-wave", "rim-button",
 )  # fmt: skip
+
+_WAVE_SVG = (STATIC_DIR / "dh" / "dither-wave.svg").read_text()
+_BRAND_SVG = (
+    "<svg width='20' height='20' viewBox='0 0 20 20' fill='none' "
+    "xmlns='http://www.w3.org/2000/svg'>"
+    "<rect x='2' y='2' width='7' height='7' rx='1.5' fill='currentColor'/>"
+    "<rect x='11' y='2' width='7' height='7' rx='1.5' fill='currentColor' opacity='0.5'/>"
+    "<rect x='2' y='11' width='7' height='7' rx='1.5' fill='currentColor' opacity='0.5'/>"
+    "<rect x='11' y='11' width='7' height='7' rx='1.5' fill='currentColor'/>"
+    "</svg>"
+)
 
 # (path, label, section). Section headers render as small caps in the side nav.
 NAV = (
@@ -97,9 +108,9 @@ def page(
 <meta name="robots" content="noindex">{refresh}
 <title>{esc(title)} · Receivables agent</title>
 {links}<link rel="stylesheet" href="/static/app.css"></head>
-<body><div class="dh-beams-art wb-bg" aria-hidden="true">{"<i></i>" * 8}</div><div class="wb-app">
+<body><div class="dh-wave wb-bg" aria-hidden="true">{_WAVE_SVG}</div><div class="wb-app">
 <aside class="wb-side">
-<div class="wb-brand"><span class="wb-brand-mark" aria-hidden="true">₹</span>Receivables agent</div>
+<div class="wb-brand"><span class="wb-brand-mark">{_BRAND_SVG}</span>Receivables agent</div>
 <nav class="dh-sidenav" aria-label="Main">{"".join(side)}</nav>
 <div class="wb-side-foot">{status}</div></aside>
 <div class="wb-main"><header class="wb-top"><div class="wb-top-title"><h1>{esc(title)}</h1>{sub}</div>

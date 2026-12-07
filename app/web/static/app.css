@@ -267,13 +267,17 @@ a.dh-button { text-decoration: none; }
 
 
 /* ---- black and white premium theme ---- */
-/* designs.here grid beams as a fixed, faded layer behind every page (CSS only) */
-.wb-bg.dh-beams-art {
-  position: fixed; inset: 0; z-index: 0; color: #0a0a0a;
-  --dh-beams-cell: 56px; --dh-beams-line: rgb(0 0 0 / 0.05);
-  -webkit-mask-image: radial-gradient(ellipse 90% 70% at 60% 0%, #000 20%, transparent 85%);
-  mask-image: radial-gradient(ellipse 90% 70% at 60% 0%, #000 20%, transparent 85%);
+/* designs.here dither-wave as a fixed, faded header accent (B&W tone) */
+.wb-bg.dh-wave {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  --dh-wave-colour: #1a1a1a; --dh-bg: #fafafa;
+  min-height: 0; overflow: visible;
+  opacity: 0.55;
 }
+.wb-bg.dh-wave-art {
+  position: fixed; top: 0; left: 0; width: 100%; height: 420px; z-index: 0;
+}
+.wb-app { position: relative; z-index: 1; }
 .wb-app { position: relative; z-index: 1; }
 .wb-top { background: color-mix(in srgb, var(--dh-bg) 72%, transparent); }
 .wb-content h1, .wb-top h1 { letter-spacing: -0.03em; font-weight: 600; }
@@ -284,7 +288,7 @@ a.dh-button { text-decoration: none; }
   --dh-muted: #a3a3a3; --dh-faint: #6b6b6b; --dh-edge: #262626; --dh-raised: #171717;
   background: #0a0a0a; color: #fafafa; border-right: 0;
 }
-.wb-brand-mark { background: #fafafa; color: #0a0a0a; }
+.wb-brand-mark { background: #fafafa; color: #0a0a0a; display:grid; place-items:center; }
 .wb-side-foot { border-top-color: #262626; color: #a3a3a3; }
 .wb-side .dh-status { color: #e5e5e5; }
 
