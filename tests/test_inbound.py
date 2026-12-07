@@ -3,7 +3,7 @@ and the messenger."""
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 from app.config import Settings
 from app.domain import BusinessRules, ExtractedPayment, Invoice, InvoiceStatus, Language
@@ -241,3 +241,37 @@ def test_web_chat_messages_are_not_recorded_twice():
     handler._record_chat({"MessageSid": "WEBabc", "Body": "hi"}, "+919958780881")
     handler._record_chat({"MessageSid": "SMabc", "Body": "hi"}, "+919958780881")
     assert [line["body"] for line in store.chat("biz_001")] == ["hi"]
+
+
+def test_voice_note_without_fetchable_audio_asks_for_text_once_and_runs_no_pipeline():
+    store = FakeStore()
+    messenger = FakeMessenger()
+    extractor = FakeExtractor(ExtractedPayment(amount=1))
+    pipeline = Pipeline(
+        store=store,
+        extractor=extractor,
+        transcriber=FakeTranscriber("never used"),
+        matcher=FakeMatcher({}, False),
+        decider=RuleEngine(),
+        replies=Replies(),
+        messenger=messenger,
+        clock=lambda: datetime(2026, 12, 7, tzinfo=UTC),
+    )
+    store.save_rules(BusinessRules(business_id="biz_001", owner_phone="+919800000000"))
+    handler = InboundHandler(pipeline, Settings(_env_file=None, business_id="biz_001", owner_phone="+919800000000"))
+    params = {
+        "MessageSid": "SMv1",
+        "From": "whatsapp:+919958780881",
+        "Body": "",
+        "NumMedia": "1",
+        "MediaError": "TwilioException: HTTP 403 Message does not belong to account in request",
+    }
+
+    handler.handle(params)
+    handler.handle(params)  # the poller lists it again: dedupe keeps it to one reply
+
+    [sent] = [m for m in messenger.sent if m["to"] == "+919958780881"]
+    assert sent["body"] == Replies().voice_unavailable(Language.HINGLISH)  # new customer: Hinglish
+    assert extractor.calls == []
+    [err] = [r for r in store.logs("biz_001") if r.step == "error"]
+    assert err.input_type == "voice" and "403" in err.extracted_fields["error"]

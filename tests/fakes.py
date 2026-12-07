@@ -208,5 +208,8 @@ class FakeReplyWriter:
     def pending_acknowledgement(self, language: Language, invoice=None) -> str:
         return f"[{language}] checking"
 
+    def voice_unavailable(self, language: Language) -> str:
+        return f"[{language}] voice unavailable, please type"
+
     def owner_approval_prompt(self, decision: Decision, payment, invoice) -> str:
         return f"approve {decision.action} {decision.invoice_id} {decision.amount}?"
