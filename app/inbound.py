@@ -76,6 +76,8 @@ class InboundHandler:
             self._customer_failure(msg, exc, form)
 
     def _record_chat(self, params: dict[str, str], sender: str) -> None:
+        if (params.get("MessageSid") or "").startswith("WEB"):
+            return  # the web chat form records its own "(web) " line
         voice = _is_voice(params)
         body = (params.get("Body") or "").strip() or ("[voice note]" if voice else "")
         try:
