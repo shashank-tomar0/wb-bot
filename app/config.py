@@ -21,7 +21,10 @@ class Settings(BaseSettings):
     public_base_url: str = ""
     # "twilio": push messages through the REST API. "twilio_trial": the account may only reply to inbound messages, so
     # every outgoing message is held in the store and returned as the TwiML reply to that phone's next message.
+    # "twilio_poll": the trial account can neither push nor receive webhooks, but the REST API lists inbound messages.
+    # A poller reads them every `poll_interval_s`; replies and owner prompts show in the web chat (/chat) and dashboard.
     whatsapp_mode: str = "twilio"
+    poll_interval_s: float = 4.0
 
     admin_token: SecretStr = SecretStr("")  # required for onboarding, statement upload and dashboard
 

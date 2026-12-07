@@ -1,7 +1,7 @@
 import inspect
 import sys
 import threading
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -658,3 +658,47 @@ def test_concurrent_takes_for_one_phone_get_disjoint_sets_covering_everything(db
     assert sorted(taken[0] + taken[1] + rest) == sorted(bodies)
     for got in taken:
         assert got == sorted(got, key=bodies.index)
+
+
+def test_chat_returns_lines_oldest_first_with_utc_timestamps(db_path):
+    store = SqliteStore(db_path)
+    store.record_chat("biz_1", "+919800000001", "in", "paid 500 for INV-1")
+    store.record_chat("biz_1", "+919800000001", "out", "Payment received", "text")
+    store.record_chat("biz_1", "+919800000009", "out", "Approve INV-1?", "approval")
+    store.record_chat("biz_1", "+919800000001", "in", "voice note text", "voice")
+    lines = store.chat("biz_1")
+    assert [{k: v for k, v in m.items() if k != "created_at"} for m in lines] == [
+        {"phone": "+919800000001", "direction": "in", "body": "paid 500 for INV-1", "kind": "text"},
+        {"phone": "+919800000001", "direction": "out", "body": "Payment received", "kind": "text"},
+        {"phone": "+919800000009", "direction": "out", "body": "Approve INV-1?", "kind": "approval"},
+        {"phone": "+919800000001", "direction": "in", "body": "voice note text", "kind": "voice"},
+    ]
+    stamps = [datetime.fromisoformat(m["created_at"]) for m in lines]
+    assert all(s.utcoffset() == timedelta(0) for s in stamps)
+    assert stamps == sorted(stamps)
+
+
+def test_chat_filters_by_phone(db_path):
+    store = SqliteStore(db_path)
+    store.record_chat("biz_1", "+919800000001", "in", "a")
+    store.record_chat("biz_1", "+919800000002", "in", "b")
+    store.record_chat("biz_1", "+919800000001", "out", "c")
+    assert [m["body"] for m in store.chat("biz_1", "+919800000001")] == ["a", "c"]
+    assert [m["body"] for m in store.chat("biz_1", "+919800000002")] == ["b"]
+    assert store.chat("biz_1", "+919800000003") == []
+
+
+def test_chat_of_another_business_never_leaks(db_path):
+    store = SqliteStore(db_path)
+    store.record_chat("biz_1", "+919800000001", "in", "mine")
+    store.record_chat("biz_2", "+919800000001", "in", "theirs")
+    assert [m["body"] for m in store.chat("biz_1")] == ["mine"]
+    assert [m["body"] for m in store.chat("biz_1", "+919800000001")] == ["mine"]
+    assert [m["body"] for m in store.chat("biz_2")] == ["theirs"]
+    assert store.chat("biz_3") == []
+
+
+def test_chat_survives_reconnect(db_path):
+    SqliteStore(db_path).record_chat("biz_1", "+919800000001", "in", "hello")
+    SqliteStore(db_path).record_chat("biz_1", "+919800000001", "out", "hi")
+    assert [(m["direction"], m["body"]) for m in SqliteStore(db_path).chat("biz_1")] == [("in", "hello"), ("out", "hi")]
