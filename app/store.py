@@ -72,6 +72,16 @@ CREATE TABLE IF NOT EXISTS outbox (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS outbox_business_phone ON outbox (business_id, to_phone, id);
+CREATE TABLE IF NOT EXISTS chat (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    business_id TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    body TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_business_phone ON chat (business_id, phone, id);
 """
 
 # Holders that ended without applying money; their claim on a bank credit can be taken over.
@@ -260,6 +270,21 @@ class SqliteStore:
             }
             for r in rows
         ]
+
+    def record_chat(self, business_id: str, phone: str, direction: str, body: str, kind: str = "text") -> None:
+        with self._write() as conn:
+            conn.execute(
+                "INSERT INTO chat (business_id, phone, direction, body, kind, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (business_id, phone, direction, body, kind, datetime.now(UTC).isoformat()),
+            )
+
+    def chat(self, business_id: str, phone: str | None = None) -> list[dict]:
+        sql = "SELECT phone, direction, body, kind, created_at FROM chat WHERE business_id = ?"
+        params: tuple = (business_id,)
+        if phone is not None:
+            sql += " AND phone = ?"
+            params += (phone,)
+        return [dict(r) for r in self._read(sql + " ORDER BY id", params)]
 
     def append_log(self, record: LogRecord) -> None:
         with self._write() as conn:
