@@ -364,7 +364,7 @@ def _approvals_page(
     )
     subtitle = f"{len(pending)} waiting for you" if pending else "All caught up"
     body = f'{message}<div class="wb-stack">{cards}</div>{inbox_html}'
-    return page("Approvals", body, active="/approvals", subtitle=subtitle, actions=actions)
+    return page("Approvals", body, active="/approvals", subtitle=subtitle, actions=actions, refresh_s=8)
 
 
 def _step_tone(step: str) -> str:
