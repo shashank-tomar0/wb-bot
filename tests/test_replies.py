@@ -237,6 +237,59 @@ def test_acknowledge_never_says_a_payment_was_received(language, amount):
     assert not [w for w in CLOSING_WORDS[language] if w in text]
 
 
+# WB-50: before the owner approves, a reply may thank the customer for telling us about a payment, never say it arrived.
+ARRIVED_WORDS = {
+    Language.ENGLISH: RECEIVED_WORDS[Language.ENGLISH],
+    Language.HINDI: [*RECEIVED_WORDS[Language.HINDI], "आ गया", "आ गई"],
+    Language.HINGLISH: [*RECEIVED_WORDS[Language.HINGLISH], "aa gaya", "aa gayi"],
+}
+PRE_APPROVAL_CASES = [
+    (Action.ASK_CLARIFICATION, ["INV-7", "INV-9"]),
+    (Action.ASK_CLARIFICATION, ["INV-7"]),
+    (Action.ASK_CLARIFICATION, []),
+    (Action.FLAG_MISMATCH, []),
+    (Action.ACKNOWLEDGE, []),
+]
+
+
+def arrived_words_in(text: str, language: Language) -> list[str]:
+    return [w for w in ARRIVED_WORDS[language] if w.lower() in text.lower()]
+
+
+@pytest.mark.parametrize("language", list(Language))
+@pytest.mark.parametrize("inv", [None, invoice()], ids=["anonymous", "named"])
+@pytest.mark.parametrize("amount", [None, 500])
+@pytest.mark.parametrize(("action", "candidates"), PRE_APPROVAL_CASES, ids=lambda c: str(c))
+def test_pre_approval_reply_never_says_the_payment_was_received(action, candidates, amount, inv, language):
+    d = decision(action, amount=amount, invoice_id=None, requires_approval=False)
+    text = REPLIES.customer_reply(d, language, inv, candidates=candidates)
+    assert arrived_words_in(text, language) == []
+
+
+@pytest.mark.parametrize("language", list(Language))
+@pytest.mark.parametrize("inv", [None, invoice()], ids=["anonymous", "named"])
+def test_pending_checking_reply_never_says_anything_was_received(language, inv):
+    assert arrived_words_in(REPLIES.pending_acknowledgement(language, inv), language) == []
+
+
+THANKS = {Language.ENGLISH: "thank you", Language.HINDI: "धन्यवाद", Language.HINGLISH: "dhanyavaad"}
+
+
+@pytest.mark.parametrize("language", list(Language))
+@pytest.mark.parametrize(("action", "candidates"), PRE_APPROVAL_CASES[:4], ids=lambda c: str(c))
+def test_pre_approval_reply_still_thanks_and_names_the_stated_amount(action, candidates, language):
+    d = decision(action, amount=500, invoice_id=None, requires_approval=False)
+    text = REPLIES.customer_reply(d, language, None, candidates=candidates)
+    assert "₹500" in text
+    assert THANKS[language] in text.lower()
+
+
+@pytest.mark.parametrize("language", list(Language))
+@pytest.mark.parametrize("action", [Action.MARK_PAID, Action.MARK_PARTIAL])
+def test_confirmations_after_approval_do_say_received(action, language):
+    assert arrived_words_in(render(action, language), language)
+
+
 @pytest.mark.parametrize("language", list(Language))
 def test_acknowledge_differs_from_the_pending_checking_reply(language):
     d = decision(Action.ACKNOWLEDGE, amount=None, invoice_id=None, requires_approval=False)
