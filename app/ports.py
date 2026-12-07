@@ -104,12 +104,15 @@ class Store(Protocol):
         ...
 
     def record_chat(self, business_id: str, phone: str, direction: str, body: str, kind: str = "text") -> None:
-        """One line of a conversation for the web chat view. direction "in" (customer/owner -> bot) or "out" (bot -> them);
-        kind "text", "voice" or "approval". `phone` is E.164 without the whatsapp: prefix."""
+        """One line of a conversation for the web chat view.
+
+        direction is "in" (customer/owner -> bot) or "out" (bot -> them); kind is "text", "voice" or "approval";
+        `phone` is E.164 without the whatsapp: prefix.
+        """
         ...
 
     def chat(self, business_id: str, phone: str | None = None) -> list[dict]:
-        """Conversation lines oldest first: {phone, direction, body, kind, created_at}. All phones when phone is None."""
+        """Conversation lines, oldest first: {phone, direction, body, kind, created_at}. All phones if phone is None."""
         ...
 
     def append_log(self, record: LogRecord) -> None: ...
