@@ -188,6 +188,7 @@ def test_chat_list_without_conversations_says_so_and_offers_to_open_a_phone():
     page = client.get("/chat").text
 
     assert "No conversations yet" in page
+    assert '<div class="dh-empty">' in page
     assert '<form method="get" action="/chat"' in page
 
 
@@ -204,6 +205,38 @@ def test_opening_a_bad_phone_is_rejected():
     client, *_ = build()
 
     assert client.get("/chat", params={"phone": "rajesh"}, follow_redirects=False).status_code == 400
+
+
+def test_chat_list_rows_show_avatar_role_badge_and_preview_on_the_shell():
+    store = FakeStore()
+    store.save_rules(BusinessRules(business_id=BIZ, owner_phone=OWNER))
+    store.record_chat(BIZ, CUSTOMER, "in", "पंद्रह हज़ार भेज दिए")
+    store.record_chat(BIZ, OWNER, "out", "Mark INV-2234 paid?", "approval")
+    client, *_ = build(store)
+
+    page = client.get("/chat").text
+
+    assert '<div class="wb-app">' in page  # the shared shell from app.web.ui.page
+    assert '<a href="/chat" aria-current="page">Conversations</a>' in page
+    assert '<span class="dh-avatar" aria-hidden="true">C</span>' in page
+    assert '<span class="dh-avatar" aria-hidden="true">O</span>' in page
+    assert '<span class="dh-badge">Customer</span>' in page
+    assert '<span class="dh-badge dh-badge--green">Owner</span>' in page
+    assert "पंद्रह हज़ार भेज दिए" in page
+    assert "You: Mark INV-2234 paid?" in page
+    assert 'http-equiv="refresh"' not in page
+    assert "<script" not in page
+
+
+def test_list_preview_is_escaped():
+    store = FakeStore()
+    store.record_chat(BIZ, CUSTOMER, "in", "<b>bold</b>")
+    client, *_ = build(store)
+
+    page = client.get("/chat").text
+
+    assert "<b>bold</b>" not in page
+    assert "&lt;b&gt;bold&lt;/b&gt;" in page
 
 
 # --- conversation page ---------------------------------------------------------------------------------------------
@@ -227,10 +260,10 @@ def test_conversation_shows_in_and_out_bubbles_in_order_with_kind_and_time():
 
     page = client.get(f"/chat/{CUSTOMER}").text
 
-    assert '<div class="msg in voice">' in page
-    assert '<div class="msg out text">' in page
+    assert '<div class="wb-bubble" data-dir="in" data-kind="voice">' in page
+    assert '<div class="wb-bubble" data-dir="out" data-kind="text">' in page
     assert page.index("[voice note]") < page.index("Thanks, checking")
-    assert '<span class="kind">voice</span>' in page
+    assert '<span class="dh-badge dh-badge--blue">voice</span>' in page
     assert "10:00" in page  # 04:30 UTC shown in IST
     assert "someone else" not in page
 
@@ -241,12 +274,46 @@ def test_conversation_has_the_phone_header_banner_refresh_and_approvals_link():
     page = client.get(f"/chat/{CUSTOMER}").text
 
     assert f"<h1>{CUSTOMER}</h1>" in page
+    assert '<div class="dh-alert" data-kind="warn" role="status">' in page
     assert BANNER in page
     assert '<meta http-equiv="refresh" content="4">' in page
     assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in page
     assert 'href="/approvals"' in page
     assert f'href="/chat/{CUSTOMER}/send"' in page
     assert "<script" not in page
+
+
+def test_conversation_is_on_the_shell_with_the_role_and_a_link_back():
+    client, *_ = build()
+
+    page = client.get(f"/chat/{CUSTOMER}").text
+
+    assert '<div class="wb-app">' in page
+    assert '<a href="/chat" aria-current="page">Conversations</a>' in page
+    assert 'href="/chat">' in page and "All conversations" in page
+    assert "Customer · WhatsApp" in page
+    assert "No messages yet" in page
+
+
+def test_compose_page_has_a_sticky_composer_with_text_and_optional_audio():
+    client, *_ = build()
+
+    page = client.get(f"/chat/{CUSTOMER}/send").text
+
+    assert '<footer class="wb-composer">' in page
+    assert ".wb-composer{position:sticky;bottom:0" in page
+    assert 'accept="audio/*"' in page
+    assert '"(web)"' in page
+    assert f'href="/chat/{CUSTOMER}"' in page  # back to the live view
+
+
+def test_error_notice_uses_the_shared_notice():
+    client, *_ = build()
+
+    page = client.get(f"/chat/{CUSTOMER}?error=1").text
+
+    assert 'class="dh-notice wb-notice" data-kind="bad" role="alert"' in page
+    assert "could not be processed" in page
 
 
 def test_message_bodies_are_escaped_and_keep_line_breaks():
@@ -268,8 +335,8 @@ def test_approval_lines_are_marked_as_approvals():
 
     page = client.get(f"/chat/{OWNER}").text
 
-    assert '<div class="msg out approval">' in page
-    assert '<span class="kind">approval</span>' in page
+    assert '<div class="wb-bubble" data-dir="out" data-kind="approval">' in page
+    assert '<span class="dh-badge wb-badge-warn">approval</span>' in page
 
 
 def test_whatsapp_prefixed_or_spaced_phone_in_the_url_shows_the_same_conversation():
@@ -411,4 +478,4 @@ def test_voice_note_from_the_web_runs_through_the_pipeline_and_replies_show_as_b
     assert owner_line["kind"] == "approval"
     assert owner_line["body"].endswith("Approve on the dashboard: https://bot.example.com/approvals")
     page = client.get(f"/chat/{CUSTOMER}").text
-    assert '<div class="msg out text">' in page and "[en] checking" in page
+    assert '<div class="wb-bubble" data-dir="out" data-kind="text">' in page and "[en] checking" in page
