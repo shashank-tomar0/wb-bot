@@ -65,6 +65,9 @@ class InboundHandler:
                 self._owner_reply(params, owner)
                 return
             msg = self._inbound_message(params, sender)
+            if _int(params.get("NumMedia")) > 0 and not params.get("MediaUrl0"):
+                self._voice_unavailable(msg, params, form)
+                return
         except Exception as exc:
             logger.exception("inbound message failed")
             self._record_error(sender, InputType.TEXT, None, {"error": _describe(exc), "form": form}, None)
@@ -176,6 +179,18 @@ class InboundHandler:
             body = None
         fields = {"error": _describe(exc), "form": form}
         self._record_error(msg.sender_phone, msg.input_type, language if msg.text else None, fields, body)
+
+    def _voice_unavailable(self, msg: InboundMessage, params: dict[str, str], form: dict[str, str]) -> None:
+        """No audio to transcribe (the Twilio trial refuses media downloads): ask for text instead of 'checking'."""
+        language = self._last_language(msg.sender_phone)
+        body = self.pipeline.replies.voice_unavailable(language)
+        try:
+            self.pipeline.messenger.send_text(msg.sender_phone, body)
+        except Exception:
+            logger.exception("could not send the voice-unavailable reply")
+            body = None
+        error = params.get("MediaError") or "voice note has no media URL"
+        self._record_error(msg.sender_phone, InputType.VOICE, None, {"error": error, "form": form}, body)
 
     def _last_language(self, customer: str) -> Language:
         try:

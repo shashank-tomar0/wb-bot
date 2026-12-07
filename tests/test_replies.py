@@ -69,7 +69,12 @@ PORT_METHODS = [m for m, f in vars(ports.ReplyWriter).items() if not m.startswit
 
 
 def test_reply_writer_port_has_methods_to_check():
-    assert set(PORT_METHODS) == {"customer_reply", "pending_acknowledgement", "owner_approval_prompt"}
+    assert set(PORT_METHODS) == {
+        "customer_reply",
+        "pending_acknowledgement",
+        "owner_approval_prompt",
+        "voice_unavailable",
+    }
 
 
 @pytest.mark.parametrize("method", PORT_METHODS)
@@ -404,3 +409,11 @@ def test_owner_prompt_keeps_reminder_tone_on_partial_payment():
     d = decision(Action.MARK_PARTIAL, amount=50000, tone=Tone.FIRM)
     text = REPLIES.owner_approval_prompt(d, ExtractedPayment(amount=50000), partial_invoice())
     assert "Reminder tone: firm" in text
+
+
+@pytest.mark.parametrize("language", list(Language))
+def test_voice_unavailable_asks_for_text_and_never_says_received(language):
+    text = Replies().voice_unavailable(language)
+    assert text and "{" not in text
+    for claim in ("received", "मिल गया", "mil gaya", "closed", "बंद"):
+        assert claim not in text
