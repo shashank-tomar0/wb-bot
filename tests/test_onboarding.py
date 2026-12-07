@@ -468,3 +468,79 @@ def test_overpayment_error_shows_exact_large_amounts(client, store):
     r = upload(client, HEADER + "INV-1,A,,1100000,2026-11-20,30\n")
     assert r.status_code == 400
     assert "1100000" in r.text and "1200000.25" in r.text
+
+
+# --- page on the shell (WB-54) ---------------------------------------------------------------------------------------
+
+
+def steps(text: str) -> dict[str, str]:
+    """Stepper label -> data-state ("" for upcoming)."""
+    ol = re.search(r'<ol class="dh-stepper"[^>]*>(.*?)</ol>', text, re.S)
+    assert ol, "no stepper"
+    found = re.findall(r'<li(?: data-state="(\w+)")?[^>]*>.*?<span>([^<]+?)\s*<small>', ol.group(1), re.S)
+    return {label.strip(): state for state, label in found}
+
+
+def test_setup_page_uses_the_shell_with_setup_active(client):
+    text = client.get("/onboarding").text
+    assert text.count("<html") == 1
+    assert 'class="wb-app"' in text
+    assert '<a href="/onboarding" aria-current="page">Setup</a>' in text
+    assert "/static/app.css" in text
+
+
+def test_stepper_before_anything_is_set_up(client):
+    assert steps(client.get("/onboarding").text) == {"Rules": "active", "Invoices": "", "Bank statement": ""}
+
+
+def test_stepper_after_rules_then_invoices(client, store):
+    store.save_rules(BusinessRules(business_id=BIZ, owner_phone="+919999900000"))
+    assert steps(client.get("/onboarding").text) == {"Rules": "done", "Invoices": "active", "Bank statement": ""}
+    assert upload(client, FIXTURE.read_bytes()).status_code == 200
+    assert steps(client.get("/onboarding").text) == {"Rules": "done", "Invoices": "done", "Bank statement": "active"}
+
+
+def test_rules_and_invoices_are_two_cards_with_designs_here_fields(client):
+    text = client.get("/onboarding").text
+    assert re.search(r'<section class="wb-card"[^>]*aria-labelledby="rules-h"', text)
+    assert re.search(r'<section class="wb-card"[^>]*aria-labelledby="invoices-h"', text)
+    for name in ["owner_phone", "escalation_thresholds_days", "match_confidence_threshold", "ambiguity_margin",
+                 "approval_timeout_minutes"]:  # fmt: skip
+        field = re.search(
+            rf'<div class="dh-affix">\s*<label for="{name}">[^<]+</label>\s*<div>.*?id="{name}"', text, re.S
+        )
+        assert field, name
+        assert f'aria-describedby="{name}-help"' in text
+        assert f'id="{name}-help"' in text
+
+
+def test_invoice_card_shows_columns_as_key_chips_and_a_sample_row(client):
+    text = client.get("/onboarding").text
+    for column in ["invoice_id", "customer_name", "customer_phone", "amount_due", "due_date", "credit_term_days"]:
+        assert f'<kbd class="dh-key">{column}</kbd>' in text
+    assert "INV-2234,Rajesh Traders,+919876543210,15000,2026-11-20,30" in text
+
+
+def test_rule_errors_are_a_bad_notice_listing_each_error(client):
+    data = {**VALID_RULES, "owner_phone": "x", "approval_timeout_minutes": "0"}
+    r = client.post("/onboarding/rules", data=data)
+    assert r.status_code == 400
+    box = re.search(r'<div class="dh-notice wb-notice" data-kind="bad" role="alert">(.*?)</div>', r.text, re.S)
+    assert box
+    assert box.group(1).count("<li>") == 2
+    assert "owner_phone:" in box.group(1) and "approval_timeout_minutes:" in box.group(1)
+
+
+def test_invoice_errors_are_a_bad_notice_listing_each_row(client):
+    r = upload(client, HEADER + "INV-1,A,,abc,2026-11-20,30\nINV-2,B,,10,bad,30\n")
+    assert r.status_code == 400
+    box = re.search(r'<div class="dh-notice wb-notice" data-kind="bad" role="alert">(.*?)</div>', r.text, re.S)
+    assert box
+    assert "row 2: amount_due" in box.group(1) and "row 3: due_date" in box.group(1)
+
+
+def test_success_is_a_good_notice(client):
+    r = client.post("/onboarding/rules", data=VALID_RULES)
+    assert '<p class="dh-notice wb-notice" data-kind="good" role="status"><span>Rules saved.</span></p>' in r.text
+    r = upload(client, FIXTURE.read_bytes())
+    assert 'data-kind="good"' in r.text and "Uploaded 3 invoices." in r.text
