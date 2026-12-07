@@ -1,6 +1,6 @@
 /* wb-bot app shell. Components come from designs.here (static/dh/*.css) and are recoloured only through --dh-* tokens. */
 :root {
-  --dh-accent: #0a0a0a;
+  --dh-accent: #2453e6;
   --dh-on-accent: #ffffff;
   --dh-fg: #0a0a0a;
   --dh-bg: #fafafa;
@@ -9,7 +9,7 @@
   --dh-well: #f0f0f0;
   --dh-raised: #ffffff;
   --dh-edge: #e5e5e5;
-  --wb-good: #0a0a0a;
+  --wb-good: #2453e6;
   --wb-warn: #a15c00;
   --wb-bad: #b42318;
   --wb-radius: 14px;
@@ -266,53 +266,52 @@ a.dh-button { text-decoration: none; }
 .dh-timeline li, .dh-alert, .dh-toast, .dh-empty, .dh-stepper li { animation: none !important; }
 
 
-/* ---- black and white premium theme ---- */
-.wb-content h1, .wb-top h1 { letter-spacing: -0.03em; font-weight: 600; }
-
-/* black sidebar: the nav component reads the same tokens, flipped */
-.wb-side {
-  --dh-accent: #ffffff; --dh-on-accent: #0a0a0a; --dh-fg: #fafafa; --dh-bg: #0a0a0a;
-  --dh-muted: #a3a3a3; --dh-faint: #6b6b6b; --dh-edge: #262626; --dh-raised: #171717;
-  background: #0a0a0a; color: #fafafa; border-right: 0;
-}
-.wb-brand-mark { background: #fafafa; color: #0a0a0a; display:grid; place-items:center; }
-.wb-side-foot { border-top-color: #262626; color: #a3a3a3; }
-.wb-side .dh-status { color: #e5e5e5; }
-
-/* phone nav pills in black */
-@media (max-width: 860px) {
-  .wb-phone-nav a[aria-current] { background: #0a0a0a; color: #fff; }
+/* ---- blue and white premium theme ---- */
+:root {
+  --dh-fg: #0b1430; --dh-bg: #f6f8fc; --dh-muted: #4a5578; --dh-faint: #8790ab;
+  --dh-well: #eef2fb; --dh-raised: #ffffff; --dh-edge: #e1e7f5; --dh-on-accent: #ffffff;
+  --wb-shadow: 0 0 0 1px rgb(11 20 48 / 0.06), 0 1px 2px rgb(11 20 48 / 0.05), 0 14px 34px -18px rgb(36 83 230 / 0.28);
 }
 
-/* buttons: Approve is the solid black primary; Reject keeps red for meaning but stays quiet until pressed */
-.dh-button.wb-good { --dh-accent: #0a0a0a; --dh-on-accent: #fff; }
-.dh-button.wb-bad { --dh-accent: #fff; --dh-on-accent: #b42318; box-shadow: inset 0 0 0 1px rgb(180 35 24 / 0.35); }
-.dh-button.wb-quiet { --dh-accent: #f0f0f0; --dh-on-accent: #0a0a0a; }
+/* white sidebar; the designs.here side-nav pill takes the blue accent */
+.wb-side { background: #ffffff; border-right: 1px solid var(--dh-edge); }
+.wb-brand-mark { background: var(--dh-accent); color: #ffffff; display: grid; place-items: center; }
 
-/* badges in greyscale; status meaning kept only where it matters (warn/bad) */
-.dh-badge--green { background: #0a0a0a; color: #fff; box-shadow: none; }
-.dh-badge--blue { background: #f0f0f0; color: #0a0a0a; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.08); }
-
-/* chat: neutral paper background, outgoing bubbles in black */
-.wb-chat, .wb-thread { background: #f3f3f3; }
-.wb-bubble[data-dir="out"] { background: #0a0a0a; color: #fafafa; }
-.wb-bubble[data-dir="out"] .wb-bubble-meta { color: #a3a3a3; }
-.wb-bubble[data-kind="approval"] { box-shadow: inset 3px 0 0 #a15c00, 0 1px 1px rgb(0 0 0 / .08); }
-
-/* designs.here dither-wave: a black band behind the page header that breaks into dots and dissolves into the page.
-   It sits at the top of the main column (scrolls with the header) so it meets the black sidebar. */
+/* designs.here dither-wave in blue behind each page header: deep blue that breaks into dots and dissolves into white */
 .wb-main { position: relative; isolation: isolate; }
 .wb-bg.dh-wave {
   position: absolute; inset: 0 0 auto 0; z-index: -1; height: 520px; min-height: 0;
-  background: transparent; pointer-events: none;
-  --dh-wave-colour: #0a0a0a;
+  background: transparent; pointer-events: none; --dh-wave-colour: #2453e6;
 }
-.wb-top {
-  position: relative; background: transparent; border-bottom: 0; backdrop-filter: none; color: #fafafa;
-}
+.wb-top { position: relative; background: transparent; border-bottom: 0; backdrop-filter: none; color: #ffffff; }
 .wb-top h1 { color: #ffffff; }
-.wb-top .wb-faint { color: #a3a3a3; }
-/* loose text in a toolbar row can land on the black band: give it the same light pill as the filters beside it */
+.wb-top .wb-faint { color: #d4defb; }
+.wb-content h1, .wb-top h1 { letter-spacing: -0.03em; font-weight: 600; }
+
+@media (max-width: 860px) {
+  .wb-phone-nav a[aria-current] { background: var(--dh-accent); color: #ffffff; }
+}
+
+/* rim buttons: Approve takes the blue accent; Reject is white with red text; Needs info is white */
+.wb-rim-bad {
+  --dh-rim-button-colour: #fff; color: #b42318;
+  box-shadow: inset 0 1px 0 #fff, inset 0 -1px 0 rgb(0 0 0 / 0.04), 0 1px 2px rgb(0 0 0 / 0.12),
+    0 0.7em 1.5em -0.7em rgb(180 35 24 / 0.35);
+}
+.wb-rim-bad:hover { filter: brightness(0.97); }
+a.dh-rim-button { text-decoration: none; }
+
+/* badges: the strong one in blue, the soft one in pale blue */
+.dh-badge--green { background: var(--dh-accent); color: #fff; box-shadow: none; }
+.dh-badge--blue { background: #e8eefe; color: #1d3fb8; box-shadow: 0 0 0 1px rgb(36 83 230 / 0.14); }
+
+/* chat: pale blue paper, outgoing bubbles in blue */
+.wb-chat, .wb-thread { background: #eef2fb; }
+.wb-bubble[data-dir="out"] { background: var(--dh-accent); color: #ffffff; }
+.wb-bubble[data-dir="out"] .wb-bubble-meta { color: #cdd8fb; }
+.wb-bubble[data-kind="approval"] { box-shadow: inset 3px 0 0 #a15c00, 0 1px 1px rgb(0 0 0 / .08); }
+
+/* loose text in a toolbar row can land on the blue band: give it the same light pill as the filters beside it */
 .wb-ov .wb-stack > .wb-row > .wb-muted {
   background: var(--dh-raised); color: var(--dh-fg); padding: 0.35em 0.8em; border-radius: 999px;
   box-shadow: var(--wb-shadow); font-size: 13.5px;
