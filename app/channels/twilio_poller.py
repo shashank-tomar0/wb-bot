@@ -58,10 +58,13 @@ class TwilioPoller:
         self.since = since or clock() - LOOKBACK
         self.last_success: datetime | None = None
         self.skipped = 0
+        self.failed_polls = 0  # consecutive failed polls; an outage is logged once when it starts and once when it ends
 
     def poll_once(self) -> int:
         """Hands every new inbound message to the handler. Returns how many inbound messages the window holds.
-        Raises if Twilio cannot be listed."""
+        Raises if Twilio cannot be listed. After a successful poll the window starts LOOKBACK before that poll began, so
+        it stays small on a long run; the overlap is safe because the handler dedupes on MessageSid."""
+        started = self.clock()
         listed = self.client.messages.list(to=self.to, date_sent_after=self.since)
         inbound = [m for m in listed if getattr(m, "direction", None) == "inbound"]
         inbound.sort(key=lambda m: (m.date_sent or self.since, m.sid))
@@ -78,6 +81,7 @@ class TwilioPoller:
                 self._log_error(exc, message.sid)
         self.skipped = skipped
         self.last_success = self.clock()
+        self.since = max(self.since, started - LOOKBACK)
         return len(inbound)
 
     def run(self, stop: threading.Event) -> None:
@@ -86,8 +90,17 @@ class TwilioPoller:
             try:
                 self.poll_once()
             except Exception as exc:
-                logger.exception("Twilio poll failed")
-                self._log_error(exc, None)
+                self.failed_polls += 1
+                if self.failed_polls == 1:
+                    logger.exception(
+                        "Twilio poll failed; retrying every %ss and logging again when it recovers", self.interval
+                    )
+                    self._log_error(exc, None)
+            else:
+                if self.failed_polls:
+                    logger.info("Twilio poll recovered after %s failed polls", self.failed_polls)
+                    self._log("poll_recovered", {"failed_polls": self.failed_polls})
+                    self.failed_polls = 0
             stop.wait(self.interval)
 
     def _params(self, message: Any) -> dict[str, str]:
@@ -105,6 +118,9 @@ class TwilioPoller:
         return params
 
     def _log_error(self, exc: Exception, message_sid: str | None) -> None:
+        self._log("poll_error", {"error": f"{type(exc).__name__}: {exc}", "message_sid": message_sid})
+
+    def _log(self, step: str, fields: dict) -> None:
         try:
             self.handler.store.append_log(
                 LogRecord(
@@ -113,7 +129,7 @@ class TwilioPoller:
                     customer_id=None,
                     input_type=InputType.TEXT,
                     input_language=None,
-                    extracted_fields={"error": f"{type(exc).__name__}: {exc}", "message_sid": message_sid},
+                    extracted_fields=fields,
                     match_candidate=None,
                     match_confidence=None,
                     rule_applied=None,
@@ -121,11 +137,11 @@ class TwilioPoller:
                     approval_status=ApprovalStatus.NOT_REQUIRED,
                     approver=None,
                     final_message_sent=None,
-                    step="poll_error",
+                    step=step,
                 )
             )
         except Exception:
-            logger.exception("could not write the poll_error log record")
+            logger.exception("could not write the %s log record", step)
 
 
 def _int(value: str | None) -> int:
