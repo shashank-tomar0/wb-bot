@@ -5,10 +5,11 @@ The owner or accounts person of a small Indian distributor, often on a phone bet
 projector at judging. They need to see what needs them, decide money questions safely, and trust what they decided.
 
 ## Direction
-Premium black and white finance tool: a black sidebar, near-white pages over the designs.here grid-beams background (CSS only,
-faded with a mask so content stays readable), white cards with hairline edges and soft shadows, tabular numbers, Hindi rendered
-with a Noto Sans Devanagari fallback. Colour is reserved for meaning: Reject is red-outlined, warnings amber, errors red. Every page answers
-"what needs me now" first. Money actions are big and separated (Approve solid black, Reject red outline, Needs info grey) and always POST.
+Premium black and white finance tool: a black sidebar, and a black designs.here dither-wave band behind each page header that
+breaks into dots and dissolves into the near-white page, so the header and sidebar read as one black L. White cards with
+hairline edges and soft shadows float over the band's dissolving edge. Tabular numbers; Hindi uses a Noto Sans Devanagari
+fallback. Anything placed directly on the band must be white text or a light pill (filters, chips, the invoices count). Colour is reserved for meaning: Reject is red-outlined, warnings amber, errors red. Every page answers
+"what needs me now" first. Money actions use designs.here rim buttons, big and separated (Approve black, Reject white with red text, Needs info white) and always POST.
 
 ## Patterns used (from established products, adapted, not copied)
 - Side nav with sections + sticky top bar; phone: horizontal pill nav (banking/accounting apps: Razorpay, Stripe, Zoho Books).
@@ -23,7 +24,7 @@ with a Noto Sans Devanagari fallback. Colour is reserved for meaning: Reject is 
 ## Components
 From designs.here (free, vendored as CSS in app/web/static/dh/, recoloured only through --dh-* tokens in app/web/static/app.css):
 button, badge, status-dot, notice, alert, toast, side-nav, tabs, segmented-control, empty-state, timeline, stepper, text-field,
-input-affix, skeleton, spinner, progress-bar, key-chip, avatar, grid-beams (page background). Licence: https://designs.here/licence/ (use in own projects allowed).
+input-affix, skeleton, spinner, progress-bar, key-chip, avatar, dither-wave (header band), rim-button (all buttons). Licence: https://designs.here/licence/ (use in own projects allowed).
 
 ## Rules for page code
 - Build pages with `app.web.ui.page(...)`; never write a second `<html>` shell.

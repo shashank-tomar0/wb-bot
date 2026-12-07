@@ -108,12 +108,13 @@ def page(
 <meta name="robots" content="noindex">{refresh}
 <title>{esc(title)} · Receivables agent</title>
 {links}<link rel="stylesheet" href="/static/app.css"></head>
-<body><div class="dh-wave wb-bg" aria-hidden="true">{_WAVE_SVG}</div><div class="wb-app">
+<body><div class="wb-app">
 <aside class="wb-side">
 <div class="wb-brand"><span class="wb-brand-mark">{_BRAND_SVG}</span>Receivables agent</div>
 <nav class="dh-sidenav" aria-label="Main">{"".join(side)}</nav>
 <div class="wb-side-foot">{status}</div></aside>
-<div class="wb-main"><header class="wb-top"><div class="wb-top-title"><h1>{esc(title)}</h1>{sub}</div>
+<div class="wb-main"><div class="dh-wave wb-bg" aria-hidden="true">{_WAVE_SVG}</div>
+<header class="wb-top"><div class="wb-top-title"><h1>{esc(title)}</h1>{sub}</div>
 <div class="wb-row">{actions}</div></header>
 <nav class="wb-phone-nav" aria-label="Main">{phone}</nav>
 <main class="wb-content">{body}</main></div></div></body></html>"""

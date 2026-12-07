@@ -267,19 +267,6 @@ a.dh-button { text-decoration: none; }
 
 
 /* ---- black and white premium theme ---- */
-/* designs.here dither-wave as a fixed, faded header accent (B&W tone) */
-.wb-bg.dh-wave {
-  position: fixed; inset: 0; z-index: 0; pointer-events: none;
-  --dh-wave-colour: #1a1a1a; --dh-bg: #fafafa;
-  min-height: 0; overflow: visible;
-  opacity: 0.55;
-}
-.wb-bg.dh-wave-art {
-  position: fixed; top: 0; left: 0; width: 100%; height: 420px; z-index: 0;
-}
-.wb-app { position: relative; z-index: 1; }
-.wb-app { position: relative; z-index: 1; }
-.wb-top { background: color-mix(in srgb, var(--dh-bg) 72%, transparent); }
 .wb-content h1, .wb-top h1 { letter-spacing: -0.03em; font-weight: 600; }
 
 /* black sidebar: the nav component reads the same tokens, flipped */
@@ -311,3 +298,22 @@ a.dh-button { text-decoration: none; }
 .wb-bubble[data-dir="out"] { background: #0a0a0a; color: #fafafa; }
 .wb-bubble[data-dir="out"] .wb-bubble-meta { color: #a3a3a3; }
 .wb-bubble[data-kind="approval"] { box-shadow: inset 3px 0 0 #a15c00, 0 1px 1px rgb(0 0 0 / .08); }
+
+/* designs.here dither-wave: a black band behind the page header that breaks into dots and dissolves into the page.
+   It sits at the top of the main column (scrolls with the header) so it meets the black sidebar. */
+.wb-main { position: relative; isolation: isolate; }
+.wb-bg.dh-wave {
+  position: absolute; inset: 0 0 auto 0; z-index: -1; height: 520px; min-height: 0;
+  background: transparent; pointer-events: none;
+  --dh-wave-colour: #0a0a0a;
+}
+.wb-top {
+  position: relative; background: transparent; border-bottom: 0; backdrop-filter: none; color: #fafafa;
+}
+.wb-top h1 { color: #ffffff; }
+.wb-top .wb-faint { color: #a3a3a3; }
+/* loose text in a toolbar row can land on the black band: give it the same light pill as the filters beside it */
+.wb-ov .wb-stack > .wb-row > .wb-muted {
+  background: var(--dh-raised); color: var(--dh-fg); padding: 0.35em 0.8em; border-radius: 999px;
+  box-shadow: var(--wb-shadow); font-size: 13.5px;
+}
