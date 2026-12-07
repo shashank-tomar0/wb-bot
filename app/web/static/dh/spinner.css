@@ -1,0 +1,46 @@
+/* spinner: from designs.here (https://designs.here/designs/spinner/), used under its licence. Do not edit; recolour via --dh-* variables. */
+.dh-spinner-row {
+  display: flex;
+  align-items: center;
+  gap: 1.5em;
+}
+.dh-spinner {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  border: 0.11em solid color-mix(in srgb, currentColor 18%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  color: var(--dh-accent, var(--dh-fg, #171717));
+  animation: dh-spinner-turn 700ms linear infinite;
+}
+@keyframes dh-spinner-turn {
+  to {
+    rotate: 360deg;
+  }
+}
+.dh-spinner-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55em;
+  height: 2.6em;
+  padding: 0 1.15em;
+  border: 0;
+  border-radius: 0.65em;
+  background: var(--dh-accent, var(--dh-fg, #171717));
+  color: var(--dh-on-accent, var(--dh-bg, #fff));
+  font-family: inherit;
+  font-size: 1em;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.dh-spinner-button .dh-spinner {
+  width: 0.9em;
+  height: 0.9em;
+  color: inherit;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dh-spinner {
+    animation-duration: 2.4s;
+  }
+}

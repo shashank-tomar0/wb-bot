@@ -1,0 +1,149 @@
+/* avatar: from designs.here (https://designs.here/designs/avatar/), used under its licence. Do not edit; recolour via --dh-* variables. */
+/* An avatar: a round photo that falls back to the person's initials, in three
+   sizes, with an optional status dot. A group stacks avatars and ends with a
+   count of who is left over. Shown here in a small list of people. */
+.dh-avatar {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 2.75em;
+  height: 2.75em;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--dh-accent, #2563ff) 12%, var(--dh-well, #ededeb));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dh-fg, #171717) 9%, transparent);
+  color: color-mix(in srgb, var(--dh-accent, #2563ff) 60%, var(--dh-fg, #171717));
+  font-size: 0.78em;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+/* An avatar is always 2.75 times its own text, so a size is just a text size. */
+.dh-avatar[data-size="sm"] {
+  font-size: 0.62em;
+}
+.dh-avatar[data-size="lg"] {
+  font-size: 1.13em;
+}
+.dh-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+/* A status dot, cut out of the avatar by a ring in the surface colour. */
+.dh-avatar[data-status]::after {
+  content: "";
+  position: absolute;
+  right: -0.1em;
+  bottom: -0.1em;
+  width: 0.7em;
+  height: 0.7em;
+  border-radius: 50%;
+  background: #1fa750;
+  box-shadow: 0 0 0 0.2em var(--dh-raised, #fff);
+}
+.dh-avatar[data-status="away"]::after {
+  background: #e39b0b;
+}
+
+.dh-avatar-group {
+  display: inline-flex;
+  padding-left: 0.35em;
+}
+.dh-avatar-group .dh-avatar {
+  margin-left: -0.65em;
+  box-shadow: 0 0 0 0.24em var(--dh-raised, #fff);
+}
+.dh-avatar-more {
+  background: var(--dh-well, #ededeb);
+  color: var(--dh-muted, #5c5c5c);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+.dh-avatar-card {
+  --line: color-mix(in srgb, var(--dh-fg, #171717) 9%, transparent);
+  width: 23.5em;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 1em;
+  background: var(--dh-raised, #fff);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 1px 2px color-mix(in srgb, var(--dh-fg, #171717) 10%, transparent),
+    0 1em 2em -1em color-mix(in srgb, var(--dh-fg, #171717) 28%, transparent);
+  color: var(--dh-fg, #171717);
+  font-size: 0.8125em;
+  line-height: 1.54;
+  text-align: left;
+}
+.dh-avatar-card header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.85em 1.1em 0.85em 1.25em;
+  border-bottom: 1px solid var(--line);
+}
+.dh-avatar-card h3 {
+  margin: 0;
+  font-size: 1.08em;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+}
+.dh-avatar-card ul {
+  margin: 0;
+  padding: 0.45em;
+  list-style: none;
+}
+.dh-avatar-card li {
+  display: flex;
+  align-items: center;
+  gap: 0.75em;
+  padding: 0.45em 0.8em;
+  border-radius: 0.7em;
+  animation: dh-avatar-in 280ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+.dh-avatar-card li:nth-child(2) {
+  animation-delay: 40ms;
+}
+.dh-avatar-card li:nth-child(3) {
+  animation-delay: 80ms;
+}
+.dh-avatar-card p {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.dh-avatar-card b {
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+}
+.dh-avatar-card p span {
+  color: var(--dh-muted, #5c5c5c);
+  font-size: 0.92em;
+  line-height: 1.35;
+}
+.dh-avatar-card em {
+  color: var(--dh-faint, #8a8a8a);
+  font-size: 0.92em;
+  font-style: normal;
+}
+@keyframes dh-avatar-in {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(-4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dh-avatar-card li {
+    animation: none;
+  }
+}

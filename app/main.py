@@ -20,10 +20,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import FastAPI
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api.chat import chat_router
 from app.api.dashboard import admin_router
 from app.api.onboarding import onboarding_router
+from app.api.overview import live_status, overview_router
 from app.api.webhook import twilio_router
 from app.config import Settings, get_settings
 from app.domain import BusinessRules
@@ -33,6 +36,7 @@ from app.pipeline import Pipeline
 from app.ports import InvoiceMatcher, Messenger, PaymentExtractor, Store, Transcriber
 from app.replies import Replies
 from app.rules import RuleEngine
+from app.web.ui import STATIC_DIR, set_status_provider
 
 logger = logging.getLogger(__name__)
 
@@ -187,13 +191,29 @@ def create_app(settings: Settings | None = None, *, deps: Deps | None = None, do
             health["last_poll"] = last.isoformat() if last else None
         return health
 
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     app.include_router(twilio_router(pipeline, settings))
     admin = {
         "admin_token": admin_token,
         "business_id": settings.business_id,
         "secure_cookie": settings.public_base_url.lower().startswith("https://"),
     }
+
+    @app.get("/", include_in_schema=False)
+    def root() -> RedirectResponse:
+        return RedirectResponse("/overview", status_code=303)
+
+    last_poll = (lambda: poller.last_success) if poller else None
+    set_status_provider(lambda: live_status(settings.whatsapp_mode, last_poll))
     app.include_router(admin_router(pipeline, **admin))
+    app.include_router(
+        overview_router(
+            pipeline,
+            **admin,
+            whatsapp_mode=settings.whatsapp_mode,
+            last_poll=last_poll,
+        )
+    )
     app.include_router(onboarding_router(wired.store, **admin))
     app.include_router(
         chat_router(wired.store, pipeline, handler, settings, admin_token, secure_cookie=admin["secure_cookie"])

@@ -1,0 +1,241 @@
+/* timeline: from designs.here (https://designs.here/designs/timeline/), used under its licence. Do not edit; recolour via --dh-* variables. */
+/* A vertical project timeline in a card: a tick in your accent colour for each
+   step that is done, a ringed dot for the one in progress, and empty rings
+   on a dashed line for what is still to come. */
+.dh-timeline-card {
+  --accent: var(--dh-accent, #2563ff);
+  --line: color-mix(in srgb, var(--dh-fg, #171717) 9%, transparent);
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  width: 340px;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--dh-raised, #fff);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 1px 2px color-mix(in srgb, var(--dh-fg, #171717) 10%, transparent);
+  color: var(--dh-fg, #171717);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: left;
+}
+
+.dh-timeline-card *,
+.dh-timeline-card *::before,
+.dh-timeline-card *::after {
+  box-sizing: border-box;
+}
+
+.dh-timeline-card :is(h3, p, ol) {
+  margin: 0;
+  padding: 0;
+}
+
+.dh-timeline-card header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px 13px;
+  border-bottom: 1px solid var(--line);
+}
+
+.dh-timeline-card h3 {
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+}
+
+.dh-timeline-card h3 em {
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, #1fa750 12%, transparent);
+  color: color-mix(in srgb, #1fa750 72%, var(--dh-fg, #171717));
+  font-size: 11px;
+  font-style: normal;
+  letter-spacing: 0;
+  vertical-align: 1px;
+}
+
+.dh-timeline-card header p {
+  color: var(--dh-muted, #5c5c5c);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* How far along the project is, as a short bar. */
+.dh-timeline-meter {
+  flex: none;
+  width: 48px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--dh-well, #ededeb);
+}
+
+.dh-timeline-meter i {
+  display: block;
+  width: calc(var(--done) / var(--of) * 100%);
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.dh-timeline {
+  display: grid;
+  padding: 14px 16px 6px !important;
+  list-style: none;
+}
+
+/* Each step is a marker, a title with its date at the far side, and
+   sometimes a note. The line to the next step hangs under the marker. */
+.dh-timeline li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  column-gap: 10px;
+  align-items: center;
+  padding-bottom: 14px;
+  animation: dh-timeline-in 0.4s var(--ease) both;
+}
+
+.dh-timeline li:nth-child(2) { animation-delay: 40ms; }
+.dh-timeline li:nth-child(3) { animation-delay: 80ms; }
+.dh-timeline li:nth-child(4) { animation-delay: 120ms; }
+.dh-timeline li:nth-child(5) { animation-delay: 160ms; }
+
+.dh-timeline li::before {
+  content: "";
+  position: absolute;
+  top: 21px;
+  bottom: -1px;
+  left: 7.5px;
+  border-left: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.dh-timeline li:is([data-state="now"], [data-state="next"])::before {
+  border-left: 1px dashed color-mix(in srgb, var(--dh-fg, #171717) 22%, transparent);
+}
+
+.dh-timeline li:last-child::before {
+  display: none;
+}
+
+.dh-timeline-mark {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+}
+
+.dh-timeline li > p:not(.dh-timeline-text) {
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+/* Says the state in words for screen readers. The marker shows it to everyone else. */
+.dh-timeline-note {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.dh-timeline time {
+  color: var(--dh-faint, #8a8a8a);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.dh-timeline .dh-timeline-text {
+  grid-column: 2 / -1;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--dh-muted, #5c5c5c);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.dh-timeline [data-state="done"] .dh-timeline-mark {
+  background: linear-gradient(color-mix(in srgb, var(--accent) 84%, #fff), var(--accent));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.3),
+    0 0 0 1px color-mix(in srgb, var(--accent) 78%, #000);
+}
+
+.dh-timeline-mark svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: var(--dh-on-accent, #fff);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* The step in progress: a dot inside a soft ring that breathes. */
+.dh-timeline [data-state="now"] .dh-timeline-mark {
+  position: relative;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.dh-timeline [data-state="now"] .dh-timeline-mark::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.dh-timeline [data-state="now"] .dh-timeline-mark::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent);
+  animation: dh-timeline-ring 2.4s ease-out infinite;
+}
+
+.dh-timeline [data-state="next"] .dh-timeline-mark {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dh-fg, #171717) 22%, transparent);
+}
+
+.dh-timeline [data-state="next"] > p {
+  color: var(--dh-muted, #5c5c5c);
+  font-weight: 400;
+}
+
+@keyframes dh-timeline-in {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes dh-timeline-ring {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  70%,
+  to {
+    opacity: 0;
+    transform: scale(1.9);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dh-timeline li,
+  .dh-timeline [data-state="now"] .dh-timeline-mark::after {
+    animation: none;
+  }
+}

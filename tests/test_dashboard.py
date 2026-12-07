@@ -6,7 +6,7 @@ Approvals are opened by uploading a bank statement, so the rule engine decides t
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -22,6 +22,7 @@ from app.domain import (
     Invoice,
     InvoiceStatus,
     Language,
+    LogRecord,
     PendingApproval,
 )
 from app.main import Deps, create_app
@@ -103,7 +104,7 @@ def test_approvals_page_lists_each_pending_approval_with_its_three_buttons():
     assert "Rajesh Traders" in page
     assert "INV-2234" in page
     assert "15,000" in page
-    assert "mark_paid" in page
+    assert "Mark paid" in page
     approval = w.store.get_approval(approval_id)
     assert approval.decision.rule_applied in page
     assert approval.decision.reason in page
@@ -347,3 +348,150 @@ def test_owner_inbox_hides_prompts_for_approvals_that_are_no_longer_pending():
     assert f"Approve {answered}?" not in page
     assert "Approve apr_999? Reply 1/2/3" in page
     assert "a plain note" in page
+
+
+# --- WB-52: approvals and audit log on the shared shell --------------------------------------------------------------
+
+
+def _log(step: str, at: datetime, **fields) -> LogRecord:
+    values = {
+        "timestamp": at,
+        "business_id": BIZ,
+        "customer_id": "+919811111111",
+        "input_type": InputType.TEXT,
+        "input_language": Language.HINDI,
+        "extracted_fields": {"amount": 15000},
+        "match_candidate": "INV-2234",
+        "match_confidence": 0.93,
+        "rule_applied": "exact_match",
+        "rule_reason": "amount equals balance",
+        "decision": Action.MARK_PAID,
+        "approval_status": ApprovalStatus.NOT_REQUIRED,
+        "approver": None,
+        "final_message_sent": "धन्यवाद, ₹15,000 मिल गए",
+        "step": step,
+    }
+    return LogRecord(**{**values, **fields})
+
+
+def test_approvals_page_is_a_decision_card_on_the_shell():
+    w = World()
+    approval_id = w.upload_statement()
+
+    page = w.page()
+
+    assert '<a href="/approvals" aria-current="page">' in page  # the shared side nav, Approvals active
+    assert page.count("<html") == 1
+    assert '<article class="wb-card wb-decision"' in page
+    assert "Rajesh Traders" in page and "INV-2234" in page
+    assert '<span class="dh-badge dh-badge--green">Mark paid</span>' in page
+    assert "₹15,000" in page
+    assert "Bank statement row" in page
+    assert "95%" in page  # match confidence
+    assert "10:00 IST" in page
+    for choice, tone in (("approve", "wb-good"), ("reject", "wb-bad"), ("info", "wb-quiet")):
+        form = f'<form method="post" action="/approvals/{approval_id}/{choice}">'
+        assert form in page
+        assert f'class="dh-button wb-big {tone}"' in page.split(form, 1)[1].split("</form>", 1)[0]
+
+
+def test_approvals_page_with_nothing_pending_shows_the_empty_state():
+    w = World()
+
+    page = w.page()
+
+    assert 'class="dh-empty"' in page
+    assert "Nothing waiting for you" in page
+    assert 'method="post"' not in page
+
+
+@pytest.mark.parametrize(
+    ("setup", "kind"),
+    [
+        (lambda w: None, "good"),
+        (lambda w: w.store.apply_payment(BIZ, "INV-2234", 5000), "warn"),
+        (lambda w: setattr(w.store, "apply_payment", _raise), "bad"),
+    ],
+)
+def test_notice_after_an_action_uses_the_shell_notice_with_a_kind(setup, kind):
+    w = World()
+    approval_id = w.upload_statement()
+    setup(w)
+
+    page = w.page(w.choose(approval_id, "approve").headers["location"])
+
+    assert f'class="dh-notice wb-notice" data-kind="{kind}"' in page
+    assert page.count('class="dh-notice') == 1
+
+
+def test_owner_inbox_is_a_quiet_list_on_the_approvals_page():
+    w = World()
+    w.store.enqueue_outbound(BIZ, OWNER, "Approve apr_1? Reply 1/2/3", "approval", "apr_1")
+
+    page = w.page()
+
+    inbox = page.split('class="wb-inbox"', 1)[1]
+    assert "Approve apr_1? Reply 1/2/3" in inbox
+
+
+def test_logs_page_is_a_sticky_table_newest_first_with_ist_times_and_step_badges():
+    w = World()
+    utc = UTC
+    w.store.append_log(_log("customer_reply", datetime(2026, 11, 25, 4, 30, tzinfo=utc)))  # 10:00 IST
+    w.store.append_log(_log("approval_requested", datetime(2026, 11, 25, 4, 31, tzinfo=utc)))
+    w.store.append_log(_log("stale_decision", datetime(2026, 11, 25, 4, 32, tzinfo=utc)))
+    w.store.append_log(_log("error", datetime(2026, 11, 25, 4, 33, tzinfo=utc)))
+    w.store.append_log(_log("payment_applied", datetime(2026, 11, 25, 4, 34, tzinfo=utc)))
+
+    page = w.page("/logs")
+
+    assert '<a href="/logs" aria-current="page">' in page
+    assert '<table class="wb-table">' in page and "<thead>" in page
+    body = page.split("<tbody>", 1)[1]
+    order = [body.index(f">{step}</span>") for step in ("payment_applied", "error", "stale_decision")]
+    assert order == sorted(order)  # newest first
+    assert "2026-11-25 10:00 IST" in page
+    assert '<span class="dh-badge dh-badge--green">payment_applied</span>' in page
+    assert '<span class="dh-badge dh-badge--blue">approval_requested</span>' in page
+    assert '<span class="dh-badge wb-badge-warn">stale_decision</span>' in page
+    assert '<span class="dh-badge wb-badge-bad">error</span>' in page
+    assert '<span class="dh-badge">customer_reply</span>' in page
+    assert "धन्यवाद, ₹15,000 मिल गए" in page  # Hindi message text as is
+    assert "93%" in page
+
+
+def test_each_log_row_expands_to_its_full_json_escaped():
+    w = World()
+    evil = "<script>alert(1)</script>"
+    w.store.append_log(_log("error", T0, extracted_fields={"error": evil, "note": "भुगतान"}))
+
+    page = w.page("/logs")
+
+    details = page.split("<details", 1)[1].split("</details>", 1)[0]
+    assert "&quot;error&quot;: &quot;&lt;script&gt;alert(1)&lt;/script&gt;&quot;" in details
+    assert "भुगतान" in details  # not \u-escaped
+    assert "\n  &quot;step&quot;: &quot;error&quot;" in details  # pretty-printed
+    assert "<script>" not in page
+
+
+def test_logs_step_filter_links_and_filtering():
+    w = World()
+    w.store.append_log(_log("customer_reply", T0))
+    w.store.append_log(_log("payment_applied", T0, final_message_sent="applied-row"))
+
+    page = w.page("/logs?step=payment_applied")
+
+    assert 'href="/logs?step=payment_applied" aria-current="page"' in page
+    assert 'href="/logs"' in page and 'href="/logs?step=error"' in page
+    assert "applied-row" in page
+    assert ">customer_reply</span>" not in page.split("<tbody>", 1)[1]
+
+
+def test_logs_filter_with_no_matches_shows_an_empty_state_and_escapes_the_step():
+    w = World()
+    w.store.append_log(_log("customer_reply", T0))
+
+    page = w.page("/logs?step=%3Cb%3Ex")
+
+    assert 'class="dh-empty"' in page
+    assert "<b>x" not in page and "&lt;b&gt;x" in page

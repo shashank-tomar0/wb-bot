@@ -1,0 +1,45 @@
+/* skeleton: from designs.here (https://designs.here/designs/skeleton/), used under its licence. Do not edit; recolour via --dh-* variables. */
+.dh-skeleton {
+  display: flex;
+  gap: 0.9em;
+  width: 18em;
+  max-width: 100%;
+}
+.dh-skeleton > div {
+  display: grid;
+  flex: 1;
+  gap: 0.65em;
+  padding-top: 0.3em;
+}
+.dh-skeleton i {
+  display: block;
+  height: 0.55em;
+  border-radius: 0.3em;
+  background: linear-gradient(
+      100deg,
+      transparent 30%,
+      color-mix(in srgb, var(--dh-raised, #fff) 55%, transparent) 50%,
+      transparent 70%
+    )
+    0 0 / 250% 100% var(--dh-well, #ededeb);
+  animation: dh-skeleton-shimmer 1.6s ease-in-out infinite;
+}
+.dh-skeleton .dh-skeleton-circle {
+  flex: none;
+  width: 2.25em;
+  height: 2.25em;
+  border-radius: 50%;
+}
+@keyframes dh-skeleton-shimmer {
+  from {
+    background-position: 120% 0;
+  }
+  to {
+    background-position: -120% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dh-skeleton i {
+    animation: none;
+  }
+}

@@ -1,0 +1,67 @@
+/* dither-wave: from designs.here (https://designs.here/designs/dither-wave/), used under its licence. Do not edit; recolour via --dh-* variables. */
+.dh-wave {
+  --dh-wave-colour: var(--dh-accent, #2563ff);
+  position: relative;
+  overflow: hidden;
+  min-height: 600px;
+  background: var(--dh-bg, #fff);
+  color: #fff;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.dh-wave-art {
+  position: absolute;
+  inset: 0 0 auto;
+  width: 100%;
+  height: 620px;
+  pointer-events: none;
+}
+.dh-wave-deep,
+.dh-wave-top {
+  stop-color: color-mix(in srgb, var(--dh-wave-colour) 82%, #000);
+  fill: color-mix(in srgb, var(--dh-wave-colour) 82%, #000);
+}
+.dh-wave-mid {
+  stop-color: var(--dh-wave-colour);
+}
+.dh-wave-pale {
+  stop-color: color-mix(in srgb, var(--dh-wave-colour) 60%, var(--dh-bg, #fff));
+}
+.dh-wave-foam {
+  fill: color-mix(in srgb, var(--dh-wave-colour) 28%, var(--dh-bg, #fff));
+}
+@keyframes dh-wave-tide {
+  from { transform: translate3d(0, -6px, 0); }
+  to { transform: translate3d(0, 22px, 0); }
+}
+.dh-wave-tide {
+  animation: dh-wave-tide 7s ease-in-out infinite alternate;
+  will-change: transform;
+}
+.dh-wave-tide--slow {
+  animation-duration: 9s;
+  animation-delay: -3s;
+}
+.dh-wave-content {
+  position: relative;
+  padding: 104px 32px 0;
+  text-align: center;
+}
+.dh-wave h1 {
+  margin: 0;
+  font-size: 52px;
+  font-weight: 500;
+  line-height: 1.06;
+  letter-spacing: -0.04em;
+}
+.dh-wave p {
+  max-width: 380px;
+  margin: 16px auto 0;
+  font-size: 15px;
+}
+@media (max-width: 640px) {
+  .dh-wave h1 { font-size: 36px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dh-wave-tide { animation: none; }
+}

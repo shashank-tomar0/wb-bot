@@ -28,6 +28,8 @@ from app.config import Settings
 from app.phones import normalise_phone
 from app.pipeline import Pipeline
 from app.ports import Store
+from app.web.ui import badge, empty, esc, page
+from app.web.ui import notice as ui_notice
 
 logger = logging.getLogger(__name__)
 
@@ -157,126 +159,105 @@ def _who(phone: str, owner: str) -> str:
     return "Owner" if owner and phone == owner else "Customer"
 
 
-STYLE = """
-*{box-sizing:border-box}
-html,body{height:100%;margin:0}
-body{font:clamp(17px,1.5vw,22px)/1.4 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;color:#111b21;
-background:#d1d7db;display:flex;justify-content:center}
-.app{display:flex;flex-direction:column;width:100%;max-width:52em;height:100vh;height:100dvh;background:#efeae2}
-header{background:#075e54;color:#fff;padding:.5em .8em;display:flex;align-items:center;gap:.7em;flex:none}
-header a{color:#fff;text-decoration:none}
-header .back{font-size:1.6em;line-height:1}
-.avatar{width:2.2em;height:2.2em;border-radius:50%;background:#dfe5e7;color:#54656f;display:flex;align-items:center;
-justify-content:center;font-weight:bold;flex:none}
-header .title{flex:1;min-width:0}
-header h1{font-size:1.1em;margin:0;font-weight:600;overflow-wrap:anywhere}
-header small{opacity:.85}
-header .approvals{background:#25d366;color:#073b33;border-radius:1em;padding:.25em .8em;font-weight:600;
-white-space:nowrap}
-.banner{background:#fff3c4;color:#54460a;font-size:.8em;padding:.4em .8em;text-align:center;flex:none}
-.notice{background:#ffd7d5;color:#7a1712;padding:.5em .8em;flex:none}
-.thread{flex:1;overflow-y:auto;display:flex;flex-direction:column-reverse;padding:.6em .8em}
-.lines{display:flex;flex-direction:column;gap:.35em}
-.msg{max-width:78%;padding:.35em .6em .25em;border-radius:.6em;box-shadow:0 1px .5px rgba(11,20,26,.13);
-overflow-wrap:anywhere}
-.msg.in{align-self:flex-start;background:#fff;border-top-left-radius:0}
-.msg.out{align-self:flex-end;background:#d9fdd3;border-top-right-radius:0}
-.msg.approval{border-left:4px solid #e9a23b}
-.body{white-space:pre-wrap}
-.meta{display:flex;justify-content:flex-end;gap:.5em;align-items:center;font-size:.7em;color:#667781;margin-top:.1em}
-.kind{background:#e9edef;color:#3b4a54;border-radius:.6em;padding:0 .5em;text-transform:uppercase;letter-spacing:.03em}
-.approval .kind{background:#fde7c2;color:#7a4b00}
-.empty{align-self:center;background:#fff;border-radius:.6em;padding:.4em .8em;color:#54656f;font-size:.85em}
-footer{background:#f0f2f5;padding:.5em .8em;flex:none}
-footer form{display:flex;flex-wrap:wrap;gap:.5em;align-items:center;margin:0}
-textarea{flex:1 1 12em;font:inherit;border:0;border-radius:1.2em;padding:.5em .9em;min-height:2.6em;resize:vertical}
-input[type=file]{font-size:.8em;flex:1 1 14em}
-button,.button{font:inherit;background:#00a884;color:#fff;border:0;border-radius:1.4em;padding:.5em 1.1em;
-text-decoration:none;display:inline-block;min-height:2.4em}
-footer .hint{font-size:.75em;color:#54656f;margin:.3em 0 0}
-.list{flex:1;overflow-y:auto;background:#fff;margin:0;padding:0;list-style:none}
-.list a{display:flex;gap:.7em;align-items:center;padding:.6em .8em;color:inherit;text-decoration:none;
-border-bottom:1px solid #e9edef}
-.list .text{flex:1;min-width:0}
-.list .top{display:flex;justify-content:space-between;gap:.5em}
-.list .top small{color:#667781;white-space:nowrap}
-.list .last{color:#667781;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.list p{padding:1em;color:#54656f}
-input[type=tel]{flex:1 1 10em;font:inherit;border:0;border-radius:1.2em;padding:.5em .9em}
-"""
+# Page-local stopgap: list rows, the scrolling thread and the sticky composer are not in app.css yet (contract change
+# request in the PR). Bubbles and every component come from the shared stylesheets.
+KIND_TONE = {"voice": "blue", "approval": "warn"}
 
 
-def _page(title: str, content: str, *, live: bool) -> str:
-    refresh = '<meta http-equiv="refresh" content="4">\n' if live else ""
-    return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-{refresh}<title>{escape(title)}</title>
-<style>{STYLE}</style></head>
-<body><div class="app">
-{content}
-</div></body></html>
-"""
+def _render(title: str, body: str, *, subtitle: str, actions: str, live: bool) -> str:
+    return page(
+        title,
+        body,
+        active="/chat",
+        subtitle=subtitle,
+        actions=actions,
+        refresh_s=4 if live else None,
+    )
+
+
+def _banner() -> str:
+    return (
+        '<div class="dh-alert" data-kind="warn" role="status">'
+        f"<div><strong>Twilio trial account</strong><p>{esc(BANNER)}</p></div></div>"
+    )
+
+
+def _role_badge(who: str) -> str:
+    return badge(who, "green" if who == "Owner" else "")
+
+
+def _approvals_link() -> str:
+    return '<a class="dh-rim-button dh-rim-button--white" href="/approvals">Approvals</a>'
 
 
 def _bubble(line: dict) -> str:
     direction = "out" if line.get("direction") == "out" else "in"
     kind = str(line.get("kind") or "text")
-    badge = "" if kind == "text" else f'<span class="kind">{escape(kind)}</span>'
-    meta = f'<div class="meta">{badge}<time>{_time(line.get("created_at"))}</time></div>'
-    body = escape(str(line.get("body") or ""))
-    return f'<div class="msg {direction} {escape(kind)}"><div class="body">{body}</div>{meta}</div>'
+    tag = "" if kind == "text" else badge(kind, KIND_TONE.get(kind, ""))
+    meta = f'<div class="wb-bubble-meta">{tag}<time>{_time(line.get("created_at"))}</time></div>'
+    return (
+        f'<div class="wb-bubble" data-dir="{direction}" data-kind="{esc(kind)}">'
+        f"<div>{esc(line.get('body') or '')}</div>{meta}</div>"
+    )
 
 
 def _conversation_page(phone: str, lines: list[dict], owner: str, *, live: bool, notice: str | None = None) -> str:
     url = _chat_url(phone)
-    bubbles = "".join(_bubble(line) for line in lines) or '<div class="empty">No messages yet.</div>'
+    bubbles = "".join(_bubble(line) for line in lines) or '<div class="wb-bubble-empty">No messages yet.</div>'
     who = _who(phone, owner)
-    header = (
-        '<header><a class="back" href="/chat" aria-label="All chats">&#8249;</a>'
-        f'<div class="avatar" aria-hidden="true">{who[0]}</div>'
-        f'<div class="title"><h1>{escape(phone)}</h1><small>{who} · WhatsApp</small></div>'
-        '<a class="approvals" href="/approvals">Approvals</a></header>'
-    )
-    notice_html = f'<div class="notice" role="status">{escape(notice)}</div>' if notice else ""
     if live:
-        footer = (
-            f'<footer><a class="button" href="{url}/send">Type as this {who.lower()} (simulate)</a>'
-            '<p class="hint">This page refreshes every 4 seconds.</p></footer>'
+        composer = (
+            f'<footer class="wb-composer"><div class="wb-row"><a class="dh-rim-button" href="{url}/send">'
+            f"Type as this {who.lower()} (simulate)</a>"
+            '<span class="wb-faint">This page refreshes every 4 seconds.</span></div></footer>'
         )
     else:
-        footer = (
-            f'<footer><form method="post" action="{url}/send" enctype="multipart/form-data">'
-            '<textarea name="body" rows="1" placeholder="Type a message" autofocus></textarea>'
-            '<input type="file" name="audio" accept="audio/*" aria-label="Voice note">'
-            "<button>Send</button></form>"
-            f'<p class="hint">Sent from the web, marked "(web)". <a href="{url}">Back to the live view</a></p></footer>'
+        composer = (
+            f'<footer class="wb-composer"><form method="post" action="{url}/send" enctype="multipart/form-data">'
+            '<textarea name="body" rows="1" placeholder="Type a message" aria-label="Message" autofocus></textarea>'
+            '<input type="file" name="audio" accept="audio/*" aria-label="Voice note (optional)">'
+            '<button class="dh-rim-button">Send</button></form>'
+            f'<p class="wb-faint">Sent from the web, marked "(web)". <a href="{url}">Back to the live view</a></p>'
+            "</footer>"
         )
-    content = (
-        f'{header}<div class="banner">{escape(BANNER)}</div>{notice_html}'
-        f'<main class="thread"><div class="lines">{bubbles}</div></main>{footer}'
+    body = (
+        f"{_banner()}{ui_notice(notice, 'bad') if notice else ''}"
+        f'<div class="wb-chat wb-thread"><div class="wb-lines">{bubbles}</div></div>{composer}'
     )
-    return _page(f"Chat {phone}", content, live=live)
+    actions = (
+        f'<a class="dh-rim-button dh-rim-button--white" href="/chat">&#8249; All conversations</a>{_approvals_link()}'
+    )
+    return _render(phone, body, subtitle=f"{who} · WhatsApp", actions=actions, live=live)
 
 
 def _list_page(rows: list[dict], owner: str) -> str:
-    items = "".join(
-        f'<li><a href="{_chat_url(r["phone"])}">'
-        f'<div class="avatar" aria-hidden="true">{_who(r["phone"], owner)[0]}</div>'
-        f'<div class="text"><div class="top"><strong>{escape(r["phone"])}</strong>'
-        f"<small>{_time(r.get('created_at'))}</small></div>"
-        f'<div class="last">{"You: " if r.get("direction") == "out" else ""}{escape(str(r.get("body") or ""))}</div>'
-        "</div></a></li>"
-        for r in rows
+    items = "".join(_row(r, owner) for r in rows)
+    listing = (
+        f'<div class="wb-card wb-chat-card"><ul class="wb-chat-list">{items}</ul></div>'
+        if items
+        else empty("No conversations yet", "Messages to the bot and its replies appear here, one row per phone.")
     )
-    listing = f'<ul class="list">{items}</ul>' if items else '<div class="list"><p>No conversations yet.</p></div>'
-    header = (
-        '<header><div class="title"><h1>Chats</h1><small>WhatsApp bot</small></div>'
-        '<a class="approvals" href="/approvals">Approvals</a></header>'
+    opener = (
+        '<form method="get" action="/chat" class="wb-card wb-open">'
+        '<label class="dh-field"><span>Open a conversation</span>'
+        '<input type="tel" name="phone" placeholder="+91 98111 11111" required></label>'
+        '<button class="dh-rim-button">Open chat</button></form>'
     )
-    footer = (
-        '<footer><form method="get" action="/chat">'
-        '<input type="tel" name="phone" placeholder="+91 98111 11111" aria-label="Phone number" required>'
-        "<button>Open chat</button></form>"
-        '<p class="hint"><a href="/chat">Refresh</a></p></footer>'
+    return _render(
+        "Conversations",
+        f"{_banner()}{listing}{opener}",
+        subtitle="WhatsApp messages and the bot's replies",
+        actions=f'<a class="dh-rim-button dh-rim-button--white" href="/chat">Refresh</a>{_approvals_link()}',
+        live=False,
     )
-    return _page("Chats", f'{header}<div class="banner">{escape(BANNER)}</div>{listing}{footer}', live=False)
+
+
+def _row(r: dict, owner: str) -> str:
+    who = _who(r["phone"], owner)
+    you = "You: " if r.get("direction") == "out" else ""
+    return (
+        f'<li><a href="{_chat_url(r["phone"])}"><span class="dh-avatar" aria-hidden="true">{who[0]}</span>'
+        f'<div class="wb-chat-text"><div class="wb-chat-top"><strong>{esc(r["phone"])}</strong>{_role_badge(who)}'
+        f"<time>{_time(r.get('created_at'))}</time></div>"
+        f'<div class="wb-chat-last">{you}{esc(r.get("body") or "")}</div></div></a></li>'
+    )

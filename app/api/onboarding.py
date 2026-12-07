@@ -1,4 +1,4 @@
-"""Spec 5.1 onboarding: a plain HTML form for business rules and an invoice CSV upload.
+"""Spec 5.1 onboarding, the Setup page on the shared shell: a form for business rules and an invoice CSV upload.
 
 Rules come from fixed form fields only (no free-text NLU, spec 4). Invoice close and write-off approval are not form
 fields: BusinessRules hardcodes them to True, and the form only states that. `auto_confirm_exact_match` is not read by
@@ -12,7 +12,6 @@ import io
 import math
 import re
 from datetime import date, datetime
-from html import escape
 
 from fastapi import APIRouter, Depends, Request, UploadFile
 from fastapi.responses import HTMLResponse
@@ -22,6 +21,8 @@ from app.config import get_settings
 from app.domain import BusinessRules, Invoice, InvoiceStatus
 from app.phones import normalise_phone
 from app.ports import Store
+from app.web.ui import esc, page
+from app.web.ui import notice as ui_notice
 
 REQUIRED_COLUMNS = ["invoice_id", "customer_name", "amount_due", "due_date", "credit_term_days"]
 OPTIONAL_COLUMNS = ["customer_phone"]
@@ -50,18 +51,21 @@ def onboarding_router(
     biz = business_id or get_settings().business_id
     router = APIRouter(dependencies=[Depends(admin_guard(admin_token, secure_cookie=secure_cookie))])
 
+    def progress() -> dict[str, bool]:
+        return {"rules_done": store.get_rules(biz) is not None, "invoices_done": bool(store.open_invoices(biz))}
+
     @router.get("/onboarding", response_class=HTMLResponse)
     def form() -> HTMLResponse:
-        return HTMLResponse(_page(_form_values(store.get_rules(biz))))
+        return HTMLResponse(_page(_form_values(store.get_rules(biz)), **progress()))
 
     @router.post("/onboarding/rules", response_class=HTMLResponse)
     async def save_rules(request: Request) -> HTMLResponse:
         submitted = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
         rules, errors = _parse_rules(biz, submitted, store.get_rules(biz))
         if errors:
-            return HTMLResponse(_page(_submitted_values(submitted), rule_errors=errors), status_code=400)
+            return HTMLResponse(_page(_submitted_values(submitted), rule_errors=errors, **progress()), status_code=400)
         store.save_rules(rules)
-        return HTMLResponse(_page(_form_values(rules), notice="Rules saved."))
+        return HTMLResponse(_page(_form_values(rules), notice="Rules saved.", **progress()))
 
     @router.post("/onboarding/invoices", response_class=HTMLResponse)
     async def upload_invoices(file: UploadFile) -> HTMLResponse:
@@ -74,9 +78,9 @@ def onboarding_router(
             except _Invalid as exc:
                 errors.append(f"row {row_no}: {exc}")
         if errors:
-            return HTMLResponse(_page(current, invoice_errors=errors), status_code=400)
+            return HTMLResponse(_page(current, invoice_errors=errors, **progress()), status_code=400)
         store.upsert_invoices(biz, invoices)
-        return HTMLResponse(_page(current, notice=f"Uploaded {len(invoices)} invoices."))
+        return HTMLResponse(_page(current, notice=f"Uploaded {len(invoices)} invoices.", **progress()))
 
     return router
 
@@ -275,11 +279,85 @@ def _submitted_values(form: dict[str, str]) -> dict[str, str]:
     return {k: form.get(k, "") for k in keys}
 
 
-def _error_list(errors: list[str]) -> str:
+_FIELDS = (
+    # (name, label, input attributes, suffix, helper text)
+    ("owner_phone", "Owner WhatsApp number", 'type="tel" placeholder="+919876543210" autocomplete="tel"', "",
+     "Approval requests go to this number. International format, like +919876543210."),
+    ("escalation_thresholds_days", "Escalation thresholds", 'placeholder="15, 30, 45" inputmode="numeric"', "days",
+     "Days overdue at which reminders step up, ascending and comma-separated."),
+    ("match_confidence_threshold", "Match confidence threshold", 'type="number" step="any" min="0" max="1"', "0 to 1",
+     "How sure a payment-to-invoice match must be. 0.8 means 80% sure; below it the owner is asked."),
+    ("ambiguity_margin", "Ambiguity margin", 'type="number" step="any" min="0" max="0.5"', "0 to 0.5",
+     "If the top two invoices score closer than this (0.15 = 15 points), the match counts as unclear."),
+    ("approval_timeout_minutes", "Approval timeout", 'type="number" min="1" step="1" inputmode="numeric"', "min",
+     "Minutes an approval waits for the owner before it expires."),
+)  # fmt: skip
+
+_CHECK = '<i><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.500 6.300 5 8.700l4.500-5.200" /></svg></i>'
+
+
+def _error_notice(title: str, errors: list[str]) -> str:
     if not errors:
         return ""
-    items = "".join(f"<li>{escape(e)}</li>" for e in errors)
-    return f'<ul class="errors">{items}</ul>'
+    items = "".join(f"<li>{esc(e)}</li>" for e in errors)
+    return (
+        f'<div class="dh-notice wb-notice" data-kind="bad" role="alert"><div><b>{esc(title)}</b>'
+        f"<ul>{items}</ul></div></div>"
+    )
+
+
+def _stepper(rules_done: bool, invoices_done: bool) -> str:
+    """Rules -> Invoices -> Bank statement. There is no HTML statement form (POST /statements is a JSON API upload),
+    so the last step is text."""
+    states = ["done" if rules_done else "active"]
+    states.append("done" if invoices_done else ("active" if rules_done else ""))
+    states.append("active" if rules_done and invoices_done else "")
+    words = {"done": "Completed", "active": "Current step", "": "Up next"}
+    items = []
+    for no, (label, state) in enumerate(zip(("Rules", "Invoices", "Bank statement"), states, strict=True), start=1):
+        attrs = f' data-state="{state}"' if state else ""
+        attrs += ' aria-current="step"' if state == "active" else ""
+        mark = _CHECK if state == "done" else f"<i>{no}</i>"
+        items.append(f"<li{attrs}>{mark}<span>{esc(label)} <small>{words[state]}</small></span></li>")
+    return f'<ol class="dh-stepper" aria-label="Setup progress">{"".join(items)}</ol>'
+
+
+def _rules_card(values: dict[str, str]) -> str:
+    fields = []
+    for name, label, attrs, suffix, helper in _FIELDS:
+        tail = f"<b>{esc(suffix)}</b>" if suffix else ""
+        fields.append(
+            f'<div class="dh-affix">\n<label for="{name}">{esc(label)}</label>\n<div><input id="{name}" name="{name}" '
+            f'{attrs} value="{esc(values[name])}" aria-describedby="{name}-help" required>{tail}</div>'
+            f'<p class="wb-help" id="{name}-help">{esc(helper)}</p></div>'
+        )
+    return f"""<section class="wb-card" aria-labelledby="rules-h">
+<div class="wb-card-head"><h2 id="rules-h">Rules</h2></div>
+<form class="wb-stack" method="post" action="/onboarding/rules">
+<div class="wb-setup-fields">{"".join(fields)}</div>
+<div class="dh-notice"><div><b>Every action that closes money needs the owner's Approve on WhatsApp, even for an exact
+ amount match.</b><ul><li>Invoice close always requires owner approval.</li>
+<li>Write-off always requires owner approval.</li></ul>These are fixed and cannot be changed.</div></div>
+<div><button class="dh-rim-button" type="submit">Save rules</button></div>
+</form></section>"""
+
+
+def _invoices_card() -> str:
+    columns = REQUIRED_COLUMNS[:2] + OPTIONAL_COLUMNS + REQUIRED_COLUMNS[2:]
+    chips = "".join(f'<kbd class="dh-key">{esc(c)}</kbd>' for c in columns)
+    sample = "INV-2234,Rajesh Traders,+919876543210,15000,2026-11-20,30"
+    return f"""<section class="wb-card" aria-labelledby="invoices-h">
+<div class="wb-card-head"><h2 id="invoices-h">Invoices</h2></div>
+<form class="wb-stack" method="post" action="/onboarding/invoices" enctype="multipart/form-data">
+<p class="wb-muted" style="margin:0">Upload a CSV with a header row and these columns (customer_phone is optional):</p>
+<div class="wb-chips">{chips}</div>
+<div class="wb-stack" style="gap:6px"><p class="wb-help">Sample row</p><pre class="wb-sample">{esc(sample)}</pre></div>
+<p class="wb-help">Dates as YYYY-MM-DD or DD/MM/YYYY. Amounts like 15000 or 1,50,000. The whole file is rejected if any
+ row is invalid. Re-uploading keeps payments already recorded.</p>
+<label class="dh-field"><span>Invoice CSV file</span>
+<input type="file" name="file" accept=".csv,text/csv" required></label>
+<div><button class="dh-rim-button" type="submit">Upload invoices</button></div>
+</form></section>"""
 
 
 def _page(
@@ -287,40 +365,22 @@ def _page(
     rule_errors: list[str] | None = None,
     invoice_errors: list[str] | None = None,
     notice: str = "",
+    *,
+    rules_done: bool = False,
+    invoices_done: bool = False,
 ) -> str:
-    v = {k: escape(s, quote=True) for k, s in values.items()}
-    notice_html = f'<p class="notice">{escape(notice)}</p>' if notice else ""
-    columns = ", ".join(REQUIRED_COLUMNS[:2] + OPTIONAL_COLUMNS + REQUIRED_COLUMNS[2:])
-    return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Onboarding</title></head>
-<body>
-<h1>Onboarding</h1>
-{notice_html}
-<h2>Business rules</h2>
-{_error_list(rule_errors or [])}
-<form method="post" action="/onboarding/rules">
-<p><label>Owner WhatsApp number <input name="owner_phone" value="{v["owner_phone"]}"
- placeholder="+919876543210" required></label></p>
-<p><label>Escalation thresholds (days overdue, ascending) <input name="escalation_thresholds_days"
- value="{v["escalation_thresholds_days"]}" placeholder="15, 30, 45" required></label></p>
-<p><label>Match confidence threshold (0 to 1) <input name="match_confidence_threshold" type="number" step="any"
- min="0" max="1" value="{v["match_confidence_threshold"]}" required></label></p>
-<p><label>Ambiguity margin between top two matches (0 to 0.5) <input name="ambiguity_margin" type="number"
- step="any" min="0" max="0.5" value="{v["ambiguity_margin"]}" required></label></p>
-<p><label>Approval timeout (minutes) <input name="approval_timeout_minutes" type="number" min="1" step="1"
- value="{v["approval_timeout_minutes"]}" required></label></p>
-<p>Every action that closes money needs the owner's Approve on WhatsApp, even for an exact amount match.<br>
- Invoice close always requires owner approval.<br>Write-off always requires owner approval.<br>
- These are fixed and cannot be changed.</p>
-<p><button type="submit">Save rules</button></p>
-</form>
-<h2>Invoices</h2>
-{_error_list(invoice_errors or [])}
-<form method="post" action="/onboarding/invoices" enctype="multipart/form-data">
-<p>CSV columns: {escape(columns)} (customer_phone optional). Dates as YYYY-MM-DD or DD/MM/YYYY.
- The whole file is rejected if any row is invalid.</p>
-<p><input type="file" name="file" accept=".csv,text/csv" required></p>
-<p><button type="submit">Upload invoices</button></p>
-</form>
-</body></html>
-"""
+    statement = (
+        '<p class="wb-help">Bank statement: after invoices, send the bank\'s CSV statement to the admin upload at '
+        '<span class="wb-mono">POST /statements</span>; this page has no form for it yet.</p>'
+    )
+    body = f"""<div class="wb-stack wb-setup" style="gap:20px">
+<section class="wb-card wb-stack" aria-label="Setup progress">{_stepper(rules_done, invoices_done)}{statement}</section>
+{ui_notice(notice, "good") if notice else ""}
+{_error_notice("Rules not saved. Fix these fields:", rule_errors or [])}
+{_error_notice("Invoice file rejected; nothing was saved. Fix these rows:", invoice_errors or [])}
+{_rules_card(values)}
+{_invoices_card()}
+</div>"""
+    return page(
+        "Setup", body, active="/onboarding", subtitle="Business rules and the invoice list the agent matches against"
+    )
