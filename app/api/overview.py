@@ -164,7 +164,7 @@ def _customer(approval: ApprovalRecord, invoice: Invoice | None) -> str:
 def _needs_you(waiting: list[ApprovalRecord], invoices: dict[str, Invoice], store, business_id: str) -> str:
     head = (
         '<div class="wb-card-head"><h2>Needs you</h2>'
-        + ('<a class="dh-button" href="/approvals">Open approvals</a>' if waiting else "")
+        + ('<a class="dh-rim-button" href="/approvals">Open approvals</a>' if waiting else "")
         + "</div>"
     )
     if not waiting:

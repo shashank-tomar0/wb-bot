@@ -31,7 +31,12 @@ logger = logging.getLogger(__name__)
 IST = timezone(timedelta(hours=5, minutes=30))
 
 CHOICES = {"approve": ApprovalStatus.APPROVED, "reject": ApprovalStatus.REJECTED, "info": ApprovalStatus.NEEDS_INFO}
-BUTTONS = (("approve", "Approve", "wb-good"), ("reject", "Reject", "wb-bad"), ("info", "Need more info", "wb-quiet"))
+BUTTONS = (
+    ("approve", "Approve", ""),
+    ("reject", "Reject", " dh-rim-button--white wb-rim-bad"),
+    ("info", "Need more info", " dh-rim-button--white"),
+)
+MONEY_ACTIONS = ("mark_paid", "mark_partial")
 # What the newest owner-reply log record for an approval means, keyed by step (approval_held by its status).
 NOTICES = {
     "payment_applied": "Approved {id}: payment recorded.",
@@ -257,32 +262,50 @@ def _input(input_type, language) -> str:
     return " · ".join(p for p in parts if p)
 
 
+def _stat(label: str, value: str) -> str:
+    return (
+        f'<div class="wb-stat"><span class="wb-stat-label">{esc(label)}</span>'
+        f'<span class="wb-stat-value">{value}</span></div>'
+    )
+
+
+def _ist_short(ts) -> str:
+    """Same style as the rest of the app: '07 Dec, 19:39 IST'."""
+    local = ts.astimezone(IST) if ts.tzinfo else ts
+    return local.strftime("%d %b, %H:%M IST")
+
+
 def _approval_card(a: ApprovalRecord, invoice: Invoice | None) -> str:
     d = a.decision
     fields = a.extracted_fields or {}
-    bank = fields.get("amount") if a.input_type == InputType.STATEMENT_ROW else fields.get("statement_amount")
+    from_bank = a.input_type == InputType.STATEMENT_ROW
+    said = fields.get("amount")
+    bank = said if from_bank else fields.get("statement_amount")
     customer = (invoice.customer_name if invoice else None) or a.customer_phone or "Unknown payer (bank statement row)"
     label, tone = ACTION_LABELS.get(str(d.action), (str(d.action), ""))
     head_sub = " · ".join(x for x in (d.invoice_id, a.customer_phone if invoice else None, a.approval_id) if x)
-    amounts = [('<div class="wb-stat"><span class="wb-stat-label">Claimed</span>'
-                f'<span class="wb-stat-value">{_money(d.amount) or "—"}</span></div>')]  # fmt: skip
+    amounts = []
+    if not from_bank:
+        amounts.append(_stat("Customer says", _money(said) if isinstance(said, int | float) else "—"))
     if isinstance(bank, int | float):
-        amounts.append(
-            '<div class="wb-stat"><span class="wb-stat-label">Bank statement shows</span>'
-            f'<span class="wb-stat-value">{_money(bank)}</span></div>'
-        )
+        amounts.append(_stat("Bank credit" if from_bank else "Bank statement shows", _money(bank)))
+    if str(d.action) in MONEY_ACTIONS and isinstance(d.amount, int | float):
+        effect = f"Approving records {_money(d.amount)} on {d.invoice_id}."
+    else:
+        effect = "Approving records nothing; this is a flag for you to resolve."
     rows = [
         ("Rule", esc(d.rule_applied)),
         ("Why", esc(d.reason)),
         ("Match confidence", esc(_percent(a.match_confidence))),
         ("Came in as", esc(_input(a.input_type, a.language))),
-        ("Requested", esc(_ist(a.requested_at))),
+        ("Requested", esc(_ist_short(a.requested_at))),
+        ("On approve", esc(effect)),
     ]
     dl = "".join(f"<dt>{name}</dt><dd>{value}</dd>" for name, value in rows if value)
     path = esc(quote(a.approval_id, safe=""))
     buttons = "".join(
         f'<form method="post" action="/approvals/{path}/{choice}">'
-        f'<button class="dh-button wb-big {cls}" type="submit">{text}</button></form>'
+        f'<button class="dh-rim-button wb-big{cls}" type="submit">{text}</button></form>'
         for choice, text, cls in BUTTONS
     )
     return (

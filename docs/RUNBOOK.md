@@ -35,7 +35,7 @@ DATABASE_PATH=data/live.sqlite3
 PUBLIC_BASE_URL=
 ```
 
-- `WHATSAPP_MODE` and `DATABASE_PATH` are not in `.env.example`; add both lines.
+- `.env.example` already has `WHATSAPP_MODE=twilio_poll` and `DATABASE_PATH`; keep them as shown.
 - `OWNER_PHONE` must not be the demo phone. Every message from the owner's number is read as an approval reply, so the
   demo phone would never reach the customer path. In poll mode nothing is sent to the owner, so any other valid number
   works. The value above is the one the scripted demo uses.
