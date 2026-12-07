@@ -6,6 +6,7 @@ Component CSS lives in app/web/static/dh/ (vendored from designs.here, recoloure
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from html import escape
 from pathlib import Path
 
@@ -13,7 +14,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 COMPONENTS = (
     "button", "badge", "status-dot", "notice", "alert", "toast", "side-nav", "tabs", "segmented-control",
     "empty-state", "timeline", "stepper", "text-field", "input-affix", "skeleton", "spinner", "progress-bar",
-    "key-chip", "avatar",
+    "key-chip", "avatar", "grid-beams",
 )  # fmt: skip
 
 # (path, label, section). Section headers render as small caps in the side nav.
@@ -25,6 +26,15 @@ NAV = (
     ("/logs", "Audit log", "Books"),
     ("/onboarding", "Setup", "Settings"),
 )
+
+
+_status_provider: Callable[[], str] | None = None
+
+
+def set_status_provider(provider: Callable[[], str] | None) -> None:
+    """The app registers one function that renders the nav-footer status (live poll state) for every page."""
+    global _status_provider
+    _status_provider = provider
 
 
 def esc(value: object) -> str:
@@ -64,6 +74,11 @@ def page(
 ) -> str:
     """A full HTML document. `active` is the NAV path to highlight; `actions` is HTML for the top-right area;
     `status` is HTML for the side-nav footer (e.g. live poll state); `refresh_s` adds a meta refresh."""
+    if not status and _status_provider is not None:
+        try:
+            status = _status_provider()
+        except Exception:
+            status = ""
     links = "".join(f'<link rel="stylesheet" href="/static/dh/{name}.css">' for name in COMPONENTS)
     refresh = f'<meta http-equiv="refresh" content="{int(refresh_s)}">' if refresh_s else ""
     side, section = [], None
@@ -82,7 +97,7 @@ def page(
 <meta name="robots" content="noindex">{refresh}
 <title>{esc(title)} · Receivables agent</title>
 {links}<link rel="stylesheet" href="/static/app.css"></head>
-<body><div class="wb-app">
+<body><div class="dh-beams-art wb-bg" aria-hidden="true">{"<i></i>" * 8}</div><div class="wb-app">
 <aside class="wb-side">
 <div class="wb-brand"><span class="wb-brand-mark" aria-hidden="true">₹</span>Receivables agent</div>
 <nav class="dh-sidenav" aria-label="Main">{"".join(side)}</nav>

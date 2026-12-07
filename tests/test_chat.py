@@ -26,6 +26,7 @@ from app.domain import (
     Invoice,
 )
 from app.pipeline import Pipeline
+from app.web.ui import STATIC_DIR
 from tests.fakes import FakeDecisionEngine, FakeExtractor, FakeMatcher, FakeReplyWriter, FakeStore
 
 BIZ = "biz_001"
@@ -301,7 +302,7 @@ def test_compose_page_has_a_sticky_composer_with_text_and_optional_audio():
     page = client.get(f"/chat/{CUSTOMER}/send").text
 
     assert '<footer class="wb-composer">' in page
-    assert ".wb-composer{position:sticky;bottom:0" in page
+    assert ".wb-composer{position:sticky;bottom:0" in (STATIC_DIR / "app.css").read_text()
     assert 'accept="audio/*"' in page
     assert '"(web)"' in page
     assert f'href="/chat/{CUSTOMER}"' in page  # back to the live view

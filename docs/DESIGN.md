@@ -5,9 +5,10 @@ The owner or accounts person of a small Indian distributor, often on a phone bet
 projector at judging. They need to see what needs them, decide money questions safely, and trust what they decided.
 
 ## Direction
-Calm finance tool, not a marketing site: light surfaces, one green accent (#0f7b5f, close to WhatsApp's family so the chat feels
-native), hairline edges, soft shadows, tabular numbers, Hindi rendered with Noto Sans Devanagari fallback. Every page answers
-"what needs me now" first. Money actions are big, coloured, separated (Approve green, Reject red, Needs info quiet) and always POST.
+Premium black and white finance tool: a black sidebar, near-white pages over the designs.here grid-beams background (CSS only,
+faded with a mask so content stays readable), white cards with hairline edges and soft shadows, tabular numbers, Hindi rendered
+with a Noto Sans Devanagari fallback. Colour is reserved for meaning: Reject is red-outlined, warnings amber, errors red. Every page answers
+"what needs me now" first. Money actions are big and separated (Approve solid black, Reject red outline, Needs info grey) and always POST.
 
 ## Patterns used (from established products, adapted, not copied)
 - Side nav with sections + sticky top bar; phone: horizontal pill nav (banking/accounting apps: Razorpay, Stripe, Zoho Books).
@@ -16,12 +17,13 @@ native), hairline edges, soft shadows, tabular numbers, Hindi rendered with Noto
 - Conversations as WhatsApp bubbles (in left white, out right green) with the input at the bottom.
 - Audit log as a dense sticky-header table with step badges and expandable JSON per row (`<details>`).
 - Empty states that say what will appear and why; one-line notices after every action.
-- Live state in the nav footer (status dot: polling / not configured).
+- Live state in the nav footer on every page (status dot: polling / not configured), via `set_status_provider`.
+- Entry animations are switched off because pages auto-refresh; they would replay and hide content mid-fade.
 
 ## Components
 From designs.here (free, vendored as CSS in app/web/static/dh/, recoloured only through --dh-* tokens in app/web/static/app.css):
 button, badge, status-dot, notice, alert, toast, side-nav, tabs, segmented-control, empty-state, timeline, stepper, text-field,
-input-affix, skeleton, spinner, progress-bar, key-chip, avatar. Licence: https://designs.here/licence/ (use in own projects allowed).
+input-affix, skeleton, spinner, progress-bar, key-chip, avatar, grid-beams (page background). Licence: https://designs.here/licence/ (use in own projects allowed).
 
 ## Rules for page code
 - Build pages with `app.web.ui.page(...)`; never write a second `<html>` shell.

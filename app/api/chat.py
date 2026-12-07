@@ -161,46 +161,13 @@ def _who(phone: str, owner: str) -> str:
 
 # Page-local stopgap: list rows, the scrolling thread and the sticky composer are not in app.css yet (contract change
 # request in the PR). Bubbles and every component come from the shared stylesheets.
-STYLE = """
-.wb-chat-list{list-style:none;margin:0;padding:6px;display:grid}
-.wb-chat-list a{display:flex;gap:12px;align-items:center;padding:10px 12px;border-radius:10px;text-decoration:none;
-min-width:0}
-.wb-chat-list a:hover{background:color-mix(in srgb,var(--dh-accent) 5%,transparent)}
-.wb-chat-list li+li a{box-shadow:0 -1px 0 var(--dh-edge)}
-.wb-chat-text{flex:1;min-width:0;display:grid;gap:2px}
-.wb-chat-top{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
-.wb-chat-top strong{font-variant-numeric:tabular-nums;white-space:nowrap}
-.wb-chat-top time{margin-left:auto;color:var(--dh-faint);font-size:12.5px;white-space:nowrap}
-.wb-chat-last{color:var(--dh-muted);font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.wb-open{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:0}
-.wb-open .dh-field{flex:1 1 14em}
-.wb-open .dh-field input{width:100%}
-.wb-chat-card{padding:0}
-.wb-thread{display:flex;flex-direction:column-reverse;overflow-y:auto;max-height:calc(100dvh - 330px);min-height:240px}
-.wb-lines{display:grid;gap:8px}
-.wb-bubble[data-kind="approval"]{box-shadow:inset 3px 0 0 #e39b0b,0 1px 1px rgb(0 0 0 / .08)}
-.wb-bubble-meta .dh-badge{height:1.6em;font-size:11px}
-.wb-bubble-empty{justify-self:center;color:var(--dh-muted);background:var(--dh-raised);border-radius:10px;
-padding:6px 12px;font-size:13.5px}
-.wb-composer{position:sticky;bottom:0;z-index:4;display:grid;gap:6px;padding:12px;border-radius:var(--wb-radius);
-background:var(--dh-raised);box-shadow:var(--wb-shadow)}
-.wb-composer form{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0}
-.wb-composer textarea{flex:1 1 16em;min-height:2.6em;padding:.55em .85em;border:0;border-radius:.65em;
-background:var(--dh-well);color:inherit;font:inherit;resize:vertical}
-.wb-composer textarea:focus-visible{outline:2px solid var(--dh-faint)}
-.wb-composer input[type=file]{flex:1 1 14em;min-width:0;font-size:13px;color:var(--dh-muted)}
-.wb-composer p{margin:0}
-a.dh-button{text-decoration:none}
-.dh-alert{animation:none}
-"""
-
 KIND_TONE = {"voice": "blue", "approval": "warn"}
 
 
 def _render(title: str, body: str, *, subtitle: str, actions: str, live: bool) -> str:
     return page(
         title,
-        f"<style>{STYLE}</style>{body}",
+        body,
         active="/chat",
         subtitle=subtitle,
         actions=actions,

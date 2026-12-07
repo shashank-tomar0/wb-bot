@@ -234,35 +234,8 @@ ACTION_LABELS = {
 INPUT_LABELS = {"text": "Text", "voice": "Voice note", "upi_ref": "UPI ref", "statement_row": "Bank statement row"}
 LANGUAGE_LABELS = {"hi": "Hindi", "en": "English", "hinglish": "Hinglish"}
 
+
 # Stopgap page-local styles until the captain moves them into app.css (contract change request in the PR).
-APPROVALS_STYLE = """<style>
-.wb-decision{display:grid;gap:14px}
-.wb-decision .wb-card-head{margin:0;align-items:flex-start}
-.wb-decision h2{font-size:1.15rem}
-.wb-amounts{display:flex;flex-wrap:wrap;gap:12px 32px}
-.wb-decision .wb-btn-row form{flex:1 1 160px}
-.wb-decision .wb-btn-row .dh-button{width:100%;justify-content:center}
-.wb-top a.dh-button{text-decoration:none}
-.wb-inbox{list-style:none;margin:0;padding:0;display:grid;gap:10px}
-.wb-inbox li{padding-bottom:10px;border-bottom:1px solid var(--dh-edge)}
-.wb-inbox li:last-child{border-bottom:0;padding-bottom:0}
-.wb-inbox pre{margin:2px 0 0;font:inherit;font-size:14px;color:var(--dh-muted);white-space:pre-wrap;
-overflow-wrap:anywhere}
-</style>"""
-LOGS_STYLE = """<style>
-.wb-filters{display:flex;flex-wrap:wrap;gap:8px}
-.wb-filters a{text-decoration:none}
-.wb-filters a[aria-current]{outline:2px solid var(--dh-accent);outline-offset:1px}
-.wb-logs{max-height:calc(100vh - 210px)}
-.wb-logs td{white-space:nowrap}
-.wb-logs td.wb-wide{white-space:normal;min-width:16em;max-width:28em;overflow-wrap:anywhere}
-.wb-logs td.wb-wide:nth-child(13){min-width:28em;max-width:40em}
-.wb-logs summary{cursor:pointer;color:var(--dh-muted);font-size:12.5px}
-.wb-logs pre{margin:6px 0 0;padding:10px;border-radius:8px;background:var(--dh-well);white-space:pre-wrap;
-overflow-wrap:anywhere;font-size:12px}
-</style>"""
-
-
 def _money(value) -> str:
     return esc(format_inr(value)) if isinstance(value, int | float) else ""
 
@@ -346,7 +319,7 @@ def _approvals_page(
         '<a class="dh-button wb-quiet" href="/logs">Audit log</a>'
     )
     subtitle = f"{len(pending)} waiting for you" if pending else "All caught up"
-    body = f'{APPROVALS_STYLE}{message}<div class="wb-stack">{cards}</div>{inbox_html}'
+    body = f'{message}<div class="wb-stack">{cards}</div>{inbox_html}'
     return page("Approvals", body, active="/approvals", subtitle=subtitle, actions=actions)
 
 
@@ -429,7 +402,7 @@ def _logs_page(records: list[LogRecord], step: str | None) -> str:
         table = empty(f"No {step} records", "Pick another step above, or All, to see the rest of the log.")
     else:
         table = empty("No records yet", "Every step the agent takes (a reply, a match, an approval) is logged here.")
-    body = f'{LOGS_STYLE}<nav class="wb-filters" aria-label="Filter by step">{"".join(links)}</nav>{table}'
+    body = f'<nav class="wb-filters" aria-label="Filter by step">{"".join(links)}</nav>{table}'
     subtitle = f"{len(shown)} record{'' if len(shown) == 1 else 's'}, newest first" + (
         f" · step {step}" if step else ""
     )
