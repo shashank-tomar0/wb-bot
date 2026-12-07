@@ -25,29 +25,35 @@ GREETING = {
     Language.HINGLISH: ("Namaste {name} ji,", "Namaste,"),
 }
 
-# How a received payment is named, with and without a known amount.
+# How a payment is named, with and without a known amount. `PAYMENT` is the subject of "... was received";
+# `PAYMENT_ABOUT` is the oblique form after "about" ("₹500 के पेमेंट के बारे में").
 PAYMENT = {
     Language.ENGLISH: ("{amount}", "your payment"),
     Language.HINDI: ("{amount} का पेमेंट", "आपका पेमेंट"),
     Language.HINGLISH: ("{amount} ka payment", "aapka payment"),
 }
+PAYMENT_ABOUT = {
+    Language.ENGLISH: ("your payment of {amount}", "your payment"),
+    Language.HINDI: ("{amount} के पेमेंट", "आपके पेमेंट"),
+    Language.HINGLISH: ("{amount} ke payment", "aapke payment"),
+}
 
-# Only MARK_PAID may say the invoice is closed. The pipeline sends it after the owner approves.
-# ACKNOWLEDGE asks for the payment details and never says a payment arrived; "pending" is the
-# "got your message, checking" reply sent while the owner decides.
+# Only MARK_PAID / MARK_PARTIAL, sent after the owner approves, may say money was received; only MARK_PAID may
+# say the invoice is closed. Every other reply goes out before approval: it thanks the customer for telling us
+# about the payment and never says it arrived. "pending" is the "got your message, checking" reply.
 TEMPLATES = {
     Language.ENGLISH: {
         Action.MARK_PAID: "{greet} we have received {payment} for invoice {inv}. "
         "This invoice is now fully paid and closed. Thank you for your business!",
         Action.MARK_PARTIAL: "{greet} we have received {payment} for invoice {inv}. "
         "A balance of {balance} is still pending on this invoice. {tone}",
-        Action.ASK_CLARIFICATION: "{greet} we have received {payment}, thank you. "
+        Action.ASK_CLARIFICATION: "{greet} thank you for letting us know about {about}. "
         "You have more than one open invoice with us ({ids}). "
         "Could you please tell us which invoice this payment is for?",
-        "ask_one_candidate": "{greet} we have received {payment}, thank you. Is this payment for invoice {ids}?",
-        "ask_no_candidates": "{greet} we have received {payment}, thank you. "
+        "ask_one_candidate": "{greet} thank you for letting us know about {about}. Is this payment for invoice {ids}?",
+        "ask_no_candidates": "{greet} thank you for letting us know about {about}. "
         "Could you please share the invoice number this payment is for, so we can update the right one?",
-        Action.FLAG_MISMATCH: "{greet} we have received {payment}, thank you. "
+        Action.FLAG_MISMATCH: "{greet} thank you for letting us know about {about}. "
         "The amount does not match our records exactly, so we are checking it and will get back to you shortly.",
         Action.ACKNOWLEDGE: "{greet} thank you for your message. Could you please share the payment amount "
         "and the invoice number or UPI reference, so we can update the right invoice?",
@@ -57,32 +63,33 @@ TEMPLATES = {
         Action.MARK_PAID: "{greet} बिल {inv} के लिए {payment} मिल गया है। "
         "इस बिल का पूरा हिसाब चुकता हो गया है और बिल बंद कर दिया गया है। धन्यवाद!",
         Action.MARK_PARTIAL: "{greet} बिल {inv} के लिए {payment} मिल गया है। इस बिल पर अभी {balance} बाकी है। {tone}",
-        Action.ASK_CLARIFICATION: "{greet} {payment} मिल गया है, धन्यवाद। "
+        Action.ASK_CLARIFICATION: "{greet} {about} के बारे में बताने के लिए धन्यवाद। "
         "आपके नाम पर एक से ज़्यादा बिल बाकी हैं ({ids})। कृपया बताइए यह पेमेंट किस बिल का है?",
-        "ask_one_candidate": "{greet} {payment} मिल गया है, धन्यवाद। क्या यह पेमेंट बिल {ids} का है?",
-        "ask_no_candidates": "{greet} {payment} मिल गया है, धन्यवाद। "
+        "ask_one_candidate": "{greet} {about} के बारे में बताने के लिए धन्यवाद। क्या यह पेमेंट बिल {ids} का है?",
+        "ask_no_candidates": "{greet} {about} के बारे में बताने के लिए धन्यवाद। "
         "कृपया बिल नंबर बता दीजिए, ताकि हम सही बिल में एंट्री कर सकें।",
-        Action.FLAG_MISMATCH: "{greet} {payment} मिल गया है, धन्यवाद। "
+        Action.FLAG_MISMATCH: "{greet} {about} के बारे में बताने के लिए धन्यवाद। "
         "यह रकम हमारे हिसाब से मेल नहीं खा रही, इसलिए हम इसकी जाँच कर रहे हैं। जल्द ही आपको बताएँगे।",
         Action.ACKNOWLEDGE: "{greet} मैसेज के लिए धन्यवाद। कृपया पेमेंट की रकम और बिल नंबर या UPI रेफ़रेंस नंबर भेज दीजिए, "
         "ताकि हम सही बिल में एंट्री कर सकें।",
-        "pending": "{greet} आपका मैसेज मिल गया है, धन्यवाद। हम डिटेल की जाँच कर रहे हैं और जल्द ही कन्फ़र्म कर देंगे।",
+        "pending": "{greet} आपके मैसेज के लिए धन्यवाद। हम डिटेल की जाँच कर रहे हैं और जल्द ही कन्फ़र्म कर देंगे।",
     },
     Language.HINGLISH: {
         Action.MARK_PAID: "{greet} bill {inv} ke liye {payment} mil gaya hai. "
         "Yeh bill ab poora clear ho gaya hai aur close kar diya gaya hai. Dhanyavaad!",
         Action.MARK_PARTIAL: "{greet} bill {inv} ke liye {payment} mil gaya hai. "
         "Is bill par abhi {balance} baaki hai. {tone}",
-        Action.ASK_CLARIFICATION: "{greet} {payment} mil gaya hai, dhanyavaad. "
+        Action.ASK_CLARIFICATION: "{greet} {about} ke baare mein batane ke liye dhanyavaad. "
         "Aapke naam par ek se zyada bill open hain ({ids}). Kripya bataiye yeh payment kis bill ka hai?",
-        "ask_one_candidate": "{greet} {payment} mil gaya hai, dhanyavaad. Kya yeh payment bill {ids} ka hai?",
-        "ask_no_candidates": "{greet} {payment} mil gaya hai, dhanyavaad. "
+        "ask_one_candidate": "{greet} {about} ke baare mein batane ke liye dhanyavaad. "
+        "Kya yeh payment bill {ids} ka hai?",
+        "ask_no_candidates": "{greet} {about} ke baare mein batane ke liye dhanyavaad. "
         "Kripya bill number bata dijiye, taaki hum sahi bill mein entry kar sakein.",
-        Action.FLAG_MISMATCH: "{greet} {payment} mil gaya hai, dhanyavaad. "
+        Action.FLAG_MISMATCH: "{greet} {about} ke baare mein batane ke liye dhanyavaad. "
         "Amount hamare hisaab se match nahi ho raha, isliye hum ise check kar rahe hain. Jaldi hi aapko batayenge.",
         Action.ACKNOWLEDGE: "{greet} message ke liye dhanyavaad. Kripya payment ka amount aur bill number "
         "ya UPI reference number bhej dijiye, taaki hum sahi bill mein entry kar sakein.",
-        "pending": "{greet} aapka message mil gaya hai, dhanyavaad. "
+        "pending": "{greet} aapke message ke liye dhanyavaad. "
         "Hum details check kar rahe hain aur jaldi hi confirm kar denge.",
     },
 }
@@ -131,10 +138,10 @@ class Replies:
         if action in (Action.MARK_PAID, Action.MARK_PARTIAL) and invoice is None:
             raise ValueError(f"{action} confirmation needs the invoice")
         key = _template_key(action, candidates or [])
-        with_amount, without_amount = PAYMENT[language]
         return TEMPLATES[language][key].format(
             greet=_greeting(language, invoice),
-            payment=with_amount.format(amount=format_inr(decision.amount)) if decision.amount else without_amount,
+            payment=_payment_name(PAYMENT[language], decision.amount),
+            about=_payment_name(PAYMENT_ABOUT[language], decision.amount),
             inv=decision.invoice_id or (invoice.invoice_id if invoice else ""),
             balance=format_inr(invoice.balance) if invoice else "",
             ids=", ".join(candidates or []),
@@ -169,6 +176,11 @@ class Replies:
             lines.append(f'Customer said: "{payment.raw_text}"')
         lines.append("Reply Approve, Reject or Needs info.")
         return "\n".join(lines)
+
+
+def _payment_name(forms: tuple[str, str], amount: float | None) -> str:
+    with_amount, without_amount = forms
+    return with_amount.format(amount=format_inr(amount)) if amount else without_amount
 
 
 def _template_key(action: Action, candidates: list[str]) -> Action | str:
