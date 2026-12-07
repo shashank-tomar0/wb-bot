@@ -304,3 +304,71 @@ def test_live_lists_inbound_messages_and_skips_the_join_keyword():
     assert all(c["MessageSid"].startswith(("SM", "MM")) for c in handler.calls)
     assert not any(c["Body"].strip().lower().startswith("join ") for c in handler.calls)
     assert p.skipped >= 1
+
+
+def run_until(p: TwilioPoller, done) -> None:
+    stop = threading.Event()
+    thread = threading.Thread(target=p.run, args=(stop,), daemon=True)
+    thread.start()
+    for _ in range(500):
+        if done():
+            break
+        threading.Event().wait(0.01)
+    stop.set()
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+
+
+def steps(handler) -> list[str]:
+    return [r.step for r in handler.store.logs(BIZ) if r.step.startswith("poll_")]
+
+
+def test_an_outage_is_logged_once_when_it_starts_and_once_when_it_ends():
+    client = FakeTwilio(FakeMessage("SM1", "paid", START))
+    client.messages.failures.extend(RuntimeError(f"Network is unreachable {i}") for i in range(5))
+    handler = RecordingHandler()
+    p = poller(client, handler)
+
+    run_until(p, lambda: handler.calls)
+
+    assert steps(handler) == ["poll_error", "poll_recovered"]
+    first = next(r for r in handler.store.logs(BIZ) if r.step == "poll_error")
+    assert "Network is unreachable 0" in first.extracted_fields["error"]
+    recovered = next(r for r in handler.store.logs(BIZ) if r.step == "poll_recovered")
+    assert recovered.extracted_fields["failed_polls"] == 5
+
+
+def test_a_healthy_poller_writes_no_poll_records():
+    client = FakeTwilio(FakeMessage("SM1", "paid", START))
+    handler = RecordingHandler()
+    p = poller(client, handler)
+
+    run_until(p, lambda: len(client.messages.list_calls) >= 5)
+
+    assert steps(handler) == []
+
+
+def test_the_listing_window_moves_forward_after_each_successful_poll():
+    later = START + timedelta(hours=2)
+    times = iter([START, START, START, later, later])  # constructor, then (started, finished) for each poll
+    client = FakeTwilio()
+    p = TwilioPoller(client, settings(), RecordingHandler(), clock=lambda: next(times))
+
+    p.poll_once()
+    p.poll_once()
+
+    assert client.messages.list_calls[0]["date_sent_after"] == START - timedelta(minutes=10)
+    assert client.messages.list_calls[1]["date_sent_after"] == START - timedelta(minutes=10)
+    assert p.since == later - timedelta(minutes=10)
+
+
+def test_a_failed_poll_does_not_move_the_window():
+    client = FakeTwilio()
+    client.messages.failures.append(RuntimeError("down"))
+    p = poller(client, RecordingHandler())
+    before = p.since
+
+    with pytest.raises(RuntimeError):
+        p.poll_once()
+
+    assert p.since == before
