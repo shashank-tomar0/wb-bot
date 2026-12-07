@@ -1478,7 +1478,7 @@ def test_demo_case4_sender_on_file_for_both_invoices_is_asked_which_one():
     reply = demo_case4_reply("+919844444444", second_phone="+919844444444")
 
     assert reply == (
-        "Namaste, ₹20,000 ka payment mil gaya hai, dhanyavaad. "
+        "Namaste, ₹20,000 ke payment ke baare mein batane ke liye dhanyavaad. "
         "Aapke naam par ek se zyada bill open hain (INV-2255, INV-2256). Kripya bataiye yeh payment kis bill ka hai?"
     )
 
@@ -1487,7 +1487,7 @@ def test_demo_case4_unknown_sender_is_asked_for_the_bill_number_without_ids():
     reply = demo_case4_reply(UNKNOWN_SENDER, second_phone="+919844444455")
 
     assert reply == (
-        "Namaste, ₹20,000 ka payment mil gaya hai, dhanyavaad. "
+        "Namaste, ₹20,000 ke payment ke baare mein batane ke liye dhanyavaad. "
         "Kripya bill number bata dijiye, taaki hum sahi bill mein entry kar sakein."
     )
     assert "INV-" not in reply
