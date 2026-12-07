@@ -43,10 +43,12 @@ class FakeMessage:
 
 
 class FakeMediaList:
-    def __init__(self, media: list[FakeMedia]):
+    def __init__(self, media: list[FakeMedia] | None):
         self._media = media
 
     def list(self, **_):
+        if self._media is None:
+            raise RuntimeError("HTTP 403 Message does not belong to account in request")
         return list(self._media)
 
 
@@ -372,3 +374,16 @@ def test_a_failed_poll_does_not_move_the_window():
         p.poll_once()
 
     assert p.since == before
+
+
+def test_a_voice_note_whose_audio_cannot_be_fetched_is_handed_over_without_media():
+    msg = FakeMessage("SMvoice", "", START, num_media="1", media=None)  # Twilio trial: the media list is 403
+    handler = RecordingHandler()
+    p = poller(FakeTwilio(msg), handler)
+
+    p.poll_once()
+
+    [params] = handler.calls
+    assert params["MessageSid"] == "SMvoice" and params["NumMedia"] == "1"
+    assert "MediaUrl0" not in params
+    assert params["MediaError"].startswith("RuntimeError: HTTP 403")

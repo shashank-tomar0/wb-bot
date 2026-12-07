@@ -58,6 +58,8 @@ TEMPLATES = {
         Action.ACKNOWLEDGE: "{greet} thank you for your message. Could you please share the payment amount "
         "and the invoice number or UPI reference, so we can update the right invoice?",
         "pending": "{greet} thank you for your message. We are checking the details and will confirm shortly.",
+        "voice_unavailable": "{greet} we could not open your voice note. Could you please type the payment amount "
+        "and the invoice number or UPI reference?",
     },
     Language.HINDI: {
         Action.MARK_PAID: "{greet} बिल {inv} के लिए {payment} मिल गया है। "
@@ -73,6 +75,8 @@ TEMPLATES = {
         Action.ACKNOWLEDGE: "{greet} मैसेज के लिए धन्यवाद। कृपया पेमेंट की रकम और बिल नंबर या UPI रेफ़रेंस नंबर भेज दीजिए, "
         "ताकि हम सही बिल में एंट्री कर सकें।",
         "pending": "{greet} आपके मैसेज के लिए धन्यवाद। हम डिटेल की जाँच कर रहे हैं और जल्द ही कन्फ़र्म कर देंगे।",
+        "voice_unavailable": "{greet} माफ़ कीजिए, आपका वॉइस नोट हम सुन नहीं पाए। कृपया पेमेंट की रकम और बिल नंबर "
+        "या UPI रेफ़रेंस नंबर लिखकर भेज दीजिए।",
     },
     Language.HINGLISH: {
         Action.MARK_PAID: "{greet} bill {inv} ke liye {payment} mil gaya hai. "
@@ -91,6 +95,8 @@ TEMPLATES = {
         "ya UPI reference number bhej dijiye, taaki hum sahi bill mein entry kar sakein.",
         "pending": "{greet} aapke message ke liye dhanyavaad. "
         "Hum details check kar rahe hain aur jaldi hi confirm kar denge.",
+        "voice_unavailable": "{greet} maaf kijiye, aapka voice note hum sun nahi paaye. Kripya payment ka amount aur "
+        "bill number ya UPI reference number likh kar bhej dijiye.",
     },
 }
 
@@ -151,6 +157,10 @@ class Replies:
     def pending_acknowledgement(self, language: Language, invoice: Invoice | None = None) -> str:
         """The 'got your message, checking' reply while owner approval is pending. Never says the invoice is closed."""
         return TEMPLATES[language]["pending"].format(greet=_greeting(language, invoice))
+
+    def voice_unavailable(self, language: Language) -> str:
+        """The voice note's audio could not be fetched: ask for the payment in text. Promises nothing."""
+        return TEMPLATES[language]["voice_unavailable"].format(greet=_greeting(language, None))
 
     def owner_approval_prompt(self, decision: Decision, payment: ExtractedPayment, invoice: Invoice | None) -> str:
         amount = decision.amount if decision.amount is not None else payment.amount

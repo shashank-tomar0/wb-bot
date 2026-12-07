@@ -112,7 +112,15 @@ class TwilioPoller:
             "NumMedia": str(message.num_media or "0"),
         }
         if _int(params["NumMedia"]) > 0:
-            for i, media in enumerate(self.client.messages(message.sid).media.list()):
+            try:
+                media_list = self.client.messages(message.sid).media.list()
+            except Exception as exc:
+                # The Twilio trial sender lists the message but refuses its media (HTTP 403). Hand the message over
+                # anyway, without a URL: the handler claims the MessageSid (so it is never retried) and replies.
+                logger.warning("media for %s could not be listed: %s", message.sid, exc)
+                params["MediaError"] = f"{type(exc).__name__}: {exc}"
+                return params
+            for i, media in enumerate(media_list):
                 params[f"MediaUrl{i}"] = TWILIO_API + media.uri.removesuffix(".json")
                 params[f"MediaContentType{i}"] = media.content_type or ""
         return params
