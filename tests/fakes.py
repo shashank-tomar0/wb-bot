@@ -5,7 +5,9 @@ from __future__ import annotations
 import itertools
 
 from app.domain import (
+    ApprovalRecord,
     ApprovalStatus,
+    BalanceChangedError,
     BusinessRules,
     Decision,
     ExtractedPayment,
@@ -15,6 +17,7 @@ from app.domain import (
     LogRecord,
     MatchCandidate,
     MatchResult,
+    PendingApproval,
 )
 
 
@@ -68,6 +71,11 @@ class FakeStore:
         self.invoices: dict[tuple[str, str], Invoice] = {}
         self.approvals: dict[str, dict] = {}
         self.log: list[LogRecord] = []
+        self.seen: set[str] = set()
+        self.credits: dict[tuple[str, str], ExtractedPayment] = {}
+        self.claims: dict[tuple[str, str], str] = {}
+        self.outbox: list[dict] = []
+        self.chats: list[dict] = []
         self._ids = itertools.count(1)
 
     def get_rules(self, business_id):
@@ -86,38 +94,95 @@ class FakeStore:
     def get_invoice(self, business_id, invoice_id):
         return self.invoices.get((business_id, invoice_id))
 
-    def apply_payment(self, business_id, invoice_id, amount):
+    def apply_payment(self, business_id, invoice_id, amount, *, expected_balance=None):
         inv = self.invoices[(business_id, invoice_id)]
-        paid = inv.amount_paid + amount
-        status = InvoiceStatus.PAID if paid >= inv.amount_due else InvoiceStatus.PARTIAL
+        if expected_balance is not None and round(inv.balance, 2) != round(expected_balance, 2):
+            raise BalanceChangedError(f"{invoice_id}: balance {inv.balance} != expected {expected_balance}")
+        paid = round(inv.amount_paid + amount, 2)
+        status = InvoiceStatus.PAID if paid >= round(inv.amount_due, 2) else InvoiceStatus.PARTIAL
         inv = inv.model_copy(update={"amount_paid": paid, "status": status})
         self.invoices[(business_id, invoice_id)] = inv
         return inv
 
-    def create_approval(self, business_id, decision: Decision, customer_phone, language):
+    def create_approval(self, business_id, approval: PendingApproval) -> str:
         aid = f"apr_{next(self._ids)}"
-        self.approvals[aid] = {
-            "approval_id": aid,
-            "business_id": business_id,
-            "decision": decision,
-            "customer_phone": customer_phone,
-            "language": language,
-            "status": ApprovalStatus.PENDING,
-            "approver": None,
-        }
+        self.approvals[aid] = ApprovalRecord(approval_id=aid, business_id=business_id, **approval.model_dump())
         return aid
 
     def get_approval(self, approval_id):
         return self.approvals.get(approval_id)
 
-    def set_approval_status(self, approval_id, status, approver):
-        self.approvals[approval_id].update(status=status, approver=approver)
+    def resolve_approval(self, approval_id, status, approver) -> bool:
+        rec = self.approvals.get(approval_id)
+        if rec is None or rec.status != ApprovalStatus.PENDING:
+            return False
+        self.approvals[approval_id] = rec.model_copy(update={"status": status, "approver": approver})
+        return True
 
     def pending_approvals(self, business_id):
         return [
-            a
-            for a in self.approvals.values()
-            if a["business_id"] == business_id and a["status"] == ApprovalStatus.PENDING
+            a for a in self.approvals.values() if a.business_id == business_id and a.status == ApprovalStatus.PENDING
+        ]
+
+    def mark_inbound_seen(self, message_sid):
+        if message_sid in self.seen:
+            return False
+        self.seen.add(message_sid)
+        return True
+
+    def save_statement_credits(self, business_id, credits):
+        for c in credits:
+            if c.upi_ref:
+                self.credits.setdefault((business_id, c.upi_ref), c)
+
+    def find_statement_credit(self, business_id, upi_ref):
+        return self.credits.get((business_id, upi_ref))
+
+    def claim_payment_ref(self, business_id, payment_ref, approval_id):
+        key = (business_id, payment_ref)
+        holder = self.approvals.get(self.claims.get(key, ""))
+        dead = (ApprovalStatus.REJECTED, ApprovalStatus.NEEDS_INFO, ApprovalStatus.TIMED_OUT)
+        if key not in self.claims or (holder is not None and holder.status in dead):
+            self.claims[key] = approval_id
+        return self.claims[key] == approval_id
+
+    def enqueue_outbound(self, business_id, to, body, kind, approval_id=None):
+        self.outbox.append(
+            {
+                "business_id": business_id,
+                "to": to,
+                "body": body,
+                "kind": kind,
+                "approval_id": approval_id,
+                "created_at": None,
+            }
+        )
+
+    def take_outbound(self, business_id, to):
+        mine = [m for m in self.outbox if m["business_id"] == business_id and m["to"] == to]
+        self.outbox = [m for m in self.outbox if m not in mine]
+        return [m["body"] for m in mine]
+
+    def outbound(self, business_id, to=None):
+        return [m for m in self.outbox if m["business_id"] == business_id and (to is None or m["to"] == to)]
+
+    def record_chat(self, business_id, phone, direction, body, kind="text"):
+        self.chats.append(
+            {
+                "business_id": business_id,
+                "phone": phone,
+                "direction": direction,
+                "body": body,
+                "kind": kind,
+                "created_at": None,
+            }
+        )
+
+    def chat(self, business_id, phone=None):
+        return [
+            {k: v for k, v in m.items() if k != "business_id"}
+            for m in self.chats
+            if m["business_id"] == business_id and (phone is None or m["phone"] == phone)
         ]
 
     def append_log(self, record):
@@ -136,8 +201,12 @@ class FakeDecisionEngine:
 
 
 class FakeReplyWriter:
-    def customer_reply(self, decision: Decision, language: Language, invoice) -> str:
-        return f"[{language}] {decision.action}"
+    def customer_reply(self, decision: Decision, language: Language, invoice, candidates=None) -> str:
+        suffix = f" {','.join(candidates)}" if candidates else ""
+        return f"[{language}] {decision.action}{suffix}"
+
+    def pending_acknowledgement(self, language: Language, invoice=None) -> str:
+        return f"[{language}] checking"
 
     def owner_approval_prompt(self, decision: Decision, payment, invoice) -> str:
         return f"approve {decision.action} {decision.invoice_id} {decision.amount}?"

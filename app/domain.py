@@ -8,6 +8,10 @@ from enum import StrEnum
 from pydantic import BaseModel, Field
 
 
+class BalanceChangedError(Exception):
+    """apply_payment refused: the invoice balance is not the one the approval was checked against."""
+
+
 class InputType(StrEnum):
     TEXT = "text"
     VOICE = "voice"
@@ -78,6 +82,7 @@ class ExtractedPayment(BaseModel):
     upi_ref: str | None = None
     payer_name: str | None = None
     paid_on: date | None = None
+    statement_amount: float | None = None  # bank-verified credit for upi_ref, if a statement row was found
     language: Language = Language.ENGLISH
     raw_text: str = ""
     entities: list[dict] = Field(default_factory=list)  # raw SIE output, kept for the audit log
@@ -140,8 +145,29 @@ class LogRecord(BaseModel):
     match_candidate: str | None
     match_confidence: float | None
     rule_applied: str | None
+    rule_reason: str | None = None  # Decision.reason: which numbers made the rule fire (spec 5.5)
     decision: Action | None
     approval_status: ApprovalStatus
     approver: str | None
     final_message_sent: str | None
     step: str
+
+
+class PendingApproval(BaseModel):
+    """Everything needed to execute or explain an approval after a restart."""
+
+    decision: Decision
+    customer_phone: str | None  # None for statement rows: no customer reply
+    language: Language
+    input_type: InputType
+    extracted_fields: dict
+    match_confidence: float | None
+    requested_at: datetime
+    payment_ref: str | None = None  # UPI RRN / UTR; one bank credit can be applied to at most one approval
+
+
+class ApprovalRecord(PendingApproval):
+    approval_id: str
+    business_id: str
+    status: ApprovalStatus = ApprovalStatus.PENDING
+    approver: str | None = None
